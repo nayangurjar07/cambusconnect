@@ -16,8 +16,8 @@ exports.generateSecureQrPass = functions.https.onCall(async (data, context) => {
     );
   }
 
-  const uid = context.auth.uid;
-  const email = context.auth.token.email;
+  const rawEmail = context.auth.token.email;
+  const email = rawEmail ? String(rawEmail).toLowerCase().trim() : "";
 
   if (!email) {
     throw new functions.https.HttpsError(
@@ -28,48 +28,57 @@ exports.generateSecureQrPass = functions.https.onCall(async (data, context) => {
 
   // 2. Fetch student details from Firestore
   const db = admin.firestore();
-  
-  // Fetch from users collection first (denormalized)
+
   const userDoc = await db.collection("users").doc(email).get();
-  
   if (!userDoc.exists) {
-      throw new functions.https.HttpsError(
-        "not-found",
-        "Student record not found."
-      );
-  }
-  
-  const userData = userDoc.data();
-  if (userData.role !== 'student') {
-      throw new functions.https.HttpsError(
-          "permission-denied",
-          "Only students can generate a pass."
-      );
+    throw new functions.https.HttpsError(
+      "not-found",
+      "Student record not found."
+    );
   }
 
-  // Also fetch assigned route from students collection if needed
-  const studentDoc = await db.collection("students").doc(email).get();
+  const userData = userDoc.data();
+  const role = String(userData.role || "").toLowerCase();
+  if (role === "revoked" || userData.status === "Terminated" || userData.status === "Suspended") {
+    throw new functions.https.HttpsError(
+      "permission-denied",
+      "Account access has been revoked or suspended."
+    );
+  }
+  if (role !== "student") {
+    throw new functions.https.HttpsError(
+      "permission-denied",
+      "Only active students can generate a pass."
+    );
+  }
+
+  const tenantId = String(userData.tenantId || "default").toLowerCase().trim();
+  const studentRef =
+    tenantId && tenantId !== "default"
+      ? db.collection("tenants").doc(tenantId).collection("students").doc(email)
+      : db.collection("students").doc(email);
+  const studentDoc = await studentRef.get();
   const studentData = studentDoc.exists ? studentDoc.data() : {};
 
   const studentName = userData.name || studentData.name || "Unknown";
-  const routeName = studentData.assignedRoute || userData.assignedRoute || "Unassigned";
-  const studentId = studentData.studentId || userData.studentId || email;
+  const routeName = studentData.assignedRoute || studentData.busRoute || userData.assignedRoute || "Unassigned";
+  const studentId = studentData.studentId || studentData.collegeId || userData.studentId || email;
 
   // 3. Generate Time-Windowed Payload
   const currentWindow = Math.floor(Date.now() / 30000);
-  
+
   const payloadMap = {
-    studentId: studentId,
-    studentName: studentName,
-    routeName: routeName,
-    instituteId: "cambus_connect",
+    studentId,
+    studentName,
+    routeName,
+    tenantId,
     window: currentWindow,
   };
 
   const payloadJson = JSON.stringify(payloadMap);
-  const payloadB64 = Buffer.from(payloadJson, 'utf8').toString('base64');
-  
-  // 4. Generate HMAC SHA-256 using the scanner secret
+  const payloadB64 = Buffer.from(payloadJson, "utf8").toString("base64");
+
+  // 4. Generate HMAC SHA-256 using server secret
   if (!SECRET_KEY) {
     throw new functions.https.HttpsError(
       "failed-precondition",
@@ -79,9 +88,9 @@ exports.generateSecureQrPass = functions.https.onCall(async (data, context) => {
   const hmac = crypto.createHmac("sha256", SECRET_KEY);
   hmac.update(payloadB64);
   const digest = hmac.digest("hex");
-  
+
   // 5. Return signed token
   return {
-    token: `${payloadB64}.${digest}`
+    token: `${payloadB64}.${digest}`,
   };
 });

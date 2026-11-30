@@ -5,7 +5,7 @@ import { Bell, AlertTriangle, Clock, Send, Bus, ShieldAlert, ArrowLeft } from 'l
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { subscribeToBuses, updateBusStatus } from '../../services/transit';
-import { db, collection, addDoc, query, orderBy, limit, onSnapshot, serverTimestamp } from '../../config/firebase';
+import { db, collection, addDoc, query, orderBy, limit, onSnapshot, serverTimestamp, tenantCollection, getActiveTenantKey } from '../../config/firebase';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { Card, CardHeader, CardTitle, CardBody } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
@@ -32,7 +32,7 @@ export function DriverAlerts() {
 
   useEffect(() => {
     const unsubBuses = subscribeToBuses(setBuses);
-    const q = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(25));
+    const q = query(tenantCollection('notifications'), orderBy('createdAt', 'desc'), limit(25));
     const unsubAlerts = onSnapshot(q, (snap) => {
       setAlerts(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
@@ -62,13 +62,14 @@ export function DriverAlerts() {
     }
     setSending(true);
     try {
-      await addDoc(collection(db, 'notifications'), {
+      await addDoc(tenantCollection('notifications'), {
         title: `Bus #${assignedBus.number}: ${title}`,
         message: `${user?.name || user?.email} reported "${title}" on Route ${assignedBus.route || 'Campus'}.`,
         busNumber: assignedBus.number,
         busId: assignedBus.id,
         senderEmail: user?.email || '',
         senderRole: user?.role || 'driver',
+        tenantId: getActiveTenantKey(),
         type: newBusStatus === 'Delayed' ? 'delay' : newBusStatus === 'Breakdown' ? 'alert' : 'info',
         createdAt: serverTimestamp()
       });
@@ -86,7 +87,7 @@ export function DriverAlerts() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-5 space-y-5 font-sans text-slate-900">
+    <div className="max-w-4xl mx-auto space-y-4 sm:space-y-5 font-sans text-slate-900">
       {/* Page Header */}
       <PageHeader
         title="Incident & Delay Broadcaster"
@@ -112,23 +113,23 @@ export function DriverAlerts() {
       <Card>
         <CardBody className="p-4 sm:p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100 shrink-0">
-                <Bus className="w-6 h-6 text-blue-600" />
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100 shrink-0">
+                <Bus className="w-5 h-5 sm:w-6 sm:h-6 text-blue-600" />
               </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-bold text-slate-900">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate">
                     Bus #{assignedBus?.number || '—'}
                   </h2>
-                  <Badge variant="primary">
+                  <Badge variant="primary" className="max-w-full truncate">
                     {assignedBus?.route || 'Campus Route'}
                   </Badge>
                   <Badge variant={assignedBus?.status === 'Breakdown' ? 'danger' : assignedBus?.status === 'Delayed' ? 'warning' : 'success'}>
                     {assignedBus?.status || 'On Time'}
                   </Badge>
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
                   Broadcaster: <strong className="text-slate-800">{user?.name || user?.email}</strong> ({user?.role || 'driver'})
                 </p>
               </div>
@@ -182,13 +183,13 @@ export function DriverAlerts() {
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
               Custom Dispatch Note
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 value={customNote}
                 onChange={(e) => setCustomNote(e.target.value)}
                 placeholder="e.g., Heavy traffic near Vijay Nagar circle; stopping at Gate 2 in 5 mins..."
-                className="flex-1 px-3.5 py-2.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-900 placeholder:text-slate-400"
+                className="flex-1 min-w-0 px-3.5 py-2.5 text-base sm:text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-900 placeholder:text-slate-400"
               />
               <Button
                 variant="primary"
@@ -197,6 +198,7 @@ export function DriverAlerts() {
                 disabled={!customNote.trim() || sending}
                 isLoading={sending}
                 onClick={() => broadcastIncident(customNote.trim())}
+                className="w-full sm:w-auto shrink-0"
               >
                 Broadcast
               </Button>

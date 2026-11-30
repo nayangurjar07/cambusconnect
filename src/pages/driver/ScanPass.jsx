@@ -27,8 +27,8 @@ import {
   logBoarding
 } from '../../services/transit';
 import { getStudentProfile } from '../../services/students';
-import { verifyTotp } from '../../utils/crypto';
-import { db, collection, doc, getDoc, getDocs, onSnapshot, setDoc, writeBatch, serverTimestamp } from '../../config/firebase';
+import { verifyTotp, syncServerClockOffset } from '../../utils/crypto';
+import { db, collection, doc, getDoc, getDocs, onSnapshot, setDoc, writeBatch, serverTimestamp, tenantCollection, tenantDoc, getActiveTenantKey } from '../../config/firebase';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { Card, CardHeader, CardTitle, CardBody } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -115,7 +115,11 @@ export function DriverScanPass() {
     } catch (_) {}
   };
 
-  // 1. Subscribe to fleet buses & auto-select assigned bus
+  // 1. Sync clock for TOTP and subscribe to fleet buses & auto-select assigned bus
+  useEffect(() => {
+    syncServerClockOffset();
+  }, []);
+
   useEffect(() => {
     const unsub = subscribeToBuses((list) => {
       setBuses(list);
@@ -145,7 +149,7 @@ export function DriverScanPass() {
   useEffect(() => {
     if (!selectedBusId) return;
     const dateStr = new Date().toISOString().split('T')[0];
-    const boardingsCol = collection(db, `buses/${selectedBusId}/boardings`);
+    const boardingsCol = tenantCollection(`buses/${selectedBusId}/boardings`);
 
     const unsub = onSnapshot(
       boardingsCol,
@@ -316,7 +320,7 @@ export function DriverScanPass() {
 
       // 3. Batch-delete ALL boarding sub-documents for this bus
       try {
-        const boardingsColRef = collection(db, `buses/${selectedBus.id}/boardings`);
+        const boardingsColRef = tenantCollection(`buses/${selectedBus.id}/boardings`);
         const snap = await getDocs(boardingsColRef);
         if (!snap.empty) {
           const batch = writeBatch(db);
@@ -405,14 +409,10 @@ export function DriverScanPass() {
         } catch (_) {}
       }
 
-      // Campus / Tenant Check
-      const activeTenant = (tenantKey || 'iist').toLowerCase();
+      // Strict Campus / Tenant Check
+      const activeTenant = (tenantKey || getActiveTenantKey() || 'default').toLowerCase();
       const tokenTenant = (tokenPayload?.tenantId || '').toLowerCase();
-      const isCrossCampus =
-        tokenTenant &&
-        tokenTenant !== activeTenant &&
-        tokenTenant !== 'default' &&
-        !(activeTenant === 'iist' && (tokenTenant === 'indoreinstitute' || tokenTenant.includes('indore')));
+      const isCrossCampus = Boolean(tokenTenant && tokenTenant !== activeTenant);
 
       if (isCrossCampus) {
         playTone('error');
@@ -509,7 +509,7 @@ export function DriverScanPass() {
       const dateStr = new Date().toISOString().split('T')[0];
       const shiftId = 'shift_1';
       const antiPassbackDocId = `${dateStr}_${shiftId}_${cleanStudentKey}`;
-      const antiPassbackRef = doc(db, 'boarding_logs', antiPassbackDocId);
+      const antiPassbackRef = tenantDoc('boarding_logs', antiPassbackDocId);
 
       if (sameBusScanLock) {
         const lockoutMs = (Number(lockoutMinutes) || 180) * 60 * 1000;
@@ -625,7 +625,7 @@ export function DriverScanPass() {
 
       // 3. Bus specific boarding entry
       const logId = `${cleanStudentKey}_${dateStr}_${Date.now()}`;
-      const logRef = doc(db, `buses/${selectedBus.id}/boardings`, logId);
+      const logRef = tenantDoc(`buses/${selectedBus.id}/boardings`, logId);
 
       await setDoc(
         logRef,
@@ -665,7 +665,7 @@ export function DriverScanPass() {
 
 
   return (
-    <div className="max-w-5xl mx-auto px-3 sm:px-4 py-4 sm:py-5 space-y-4 font-sans text-slate-900">
+    <div className="max-w-5xl mx-auto space-y-4 font-sans text-slate-900">
 
       {/* Page Header — compact on mobile */}
       <PageHeader
@@ -673,9 +673,9 @@ export function DriverScanPass() {
         subtitle={<span className="hidden sm:inline">Optical QR validation, cryptographic auth &amp; live occupancy</span>}
         badge={<Badge variant="primary" dot>Field Ready</Badge>}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="hidden sm:flex items-center gap-2">
             <Button variant="outline" size="sm" icon={ArrowLeft} onClick={() => navigate('/driver/dashboard')}>
-              <span className="hidden sm:inline">Cockpit</span>
+              <span>Cockpit</span>
             </Button>
           </div>
         }
@@ -718,40 +718,42 @@ export function DriverScanPass() {
             />
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
             <select
               value={selectedBusId}
               onChange={(e) => setSelectedBusId(e.target.value)}
-              className="flex-1 min-w-0 px-2.5 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800"
+              className="w-full sm:flex-1 min-w-0 px-3 py-2 text-base sm:text-xs font-semibold bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800 truncate"
             >
               {buses.map((b) => (
                 <option key={b.id} value={b.id}>Bus #{b.number} ({b.headcount || 0}/{b.capacity || 45})</option>
               ))}
             </select>
 
-            <div className="flex items-center gap-0.5 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
-              <button type="button" onClick={() => handleHeadcountChange(-1)} disabled={currentCount <= 0}
-                className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-white active:scale-90 transition-all disabled:opacity-30 cursor-pointer touch-manipulation">
-                <Minus className="w-4 h-4 text-slate-700" />
-              </button>
-              <span className="px-1 text-xs font-black tabular-nums text-slate-800 min-w-[22px] text-center">{currentCount}</span>
-              <button type="button" onClick={() => handleHeadcountChange(1)} disabled={currentCount >= capacity}
-                className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-white active:scale-90 transition-all disabled:opacity-30 cursor-pointer touch-manipulation">
-                <Plus className="w-4 h-4 text-blue-600" />
-              </button>
-              <button type="button" onClick={handleHeadcountReset}
-                className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-rose-50 active:scale-90 transition-all cursor-pointer touch-manipulation">
-                <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+            <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+              <div className="flex items-center gap-0.5 bg-slate-100 p-1 rounded-xl border border-slate-200 shrink-0">
+                <button type="button" onClick={() => handleHeadcountChange(-1)} disabled={currentCount <= 0}
+                  className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-white active:scale-90 transition-all disabled:opacity-30 cursor-pointer touch-manipulation">
+                  <Minus className="w-4 h-4 text-slate-700" />
+                </button>
+                <span className="px-1 text-xs font-black tabular-nums text-slate-800 min-w-[22px] text-center">{currentCount}</span>
+                <button type="button" onClick={() => handleHeadcountChange(1)} disabled={currentCount >= capacity}
+                  className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-white active:scale-90 transition-all disabled:opacity-30 cursor-pointer touch-manipulation">
+                  <Plus className="w-4 h-4 text-blue-600" />
+                </button>
+                <button type="button" onClick={handleHeadcountReset}
+                  className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-rose-50 active:scale-90 transition-all cursor-pointer touch-manipulation">
+                  <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+                </button>
+              </div>
+
+              <button type="button" onClick={handleToggleFastMode}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-bold border transition-all shrink-0 cursor-pointer touch-manipulation ${
+                  fastMode ? 'bg-blue-600 text-white border-blue-500' : 'bg-white text-slate-600 border-slate-200'
+                }`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${fastMode ? 'bg-emerald-300 animate-pulse' : 'bg-slate-400'}`} />
+                {fastMode ? 'Auto +1' : 'Manual'}
               </button>
             </div>
-
-            <button type="button" onClick={handleToggleFastMode}
-              className={`flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-[11px] font-bold border transition-all shrink-0 cursor-pointer touch-manipulation ${
-                fastMode ? 'bg-blue-600 text-white border-blue-500' : 'bg-white text-slate-600 border-slate-200'
-              }`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${fastMode ? 'bg-emerald-300 animate-pulse' : 'bg-slate-400'}`} />
-              {fastMode ? 'Auto +1' : 'Manual'}
-            </button>
           </div>
         </CardBody>
       </Card>

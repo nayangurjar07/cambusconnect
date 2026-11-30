@@ -1,6 +1,6 @@
 // src/pages/admin/Tracking.jsx
 import React, { useState, useEffect, useMemo } from 'react';
-import { Radio, AlertTriangle, CheckCircle2, Navigation, Eye, Bus, ArrowRight } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import {
   subscribeToBuses,
   getBusesTrackingSummary,
@@ -8,7 +8,6 @@ import {
 } from '../../services/transit';
 import FleetMap from '../../components/domain/FleetMap';
 import { PageHeader } from '../../components/layout/PageHeader';
-import { Card, CardHeader, CardTitle, CardBody } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 
@@ -16,6 +15,7 @@ export function AdminTracking() {
   const [buses, setBuses] = useState([]);
   const [selectedBusId, setSelectedBusId] = useState(null);
   const [cachedOverlay, setCachedOverlay] = useState({});
+  const [nowTick, setNowTick] = useState(Date.now());
   const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'LIVE' | 'UNAVAILABLE'
 
   useEffect(() => {
@@ -28,37 +28,57 @@ export function AdminTracking() {
     return () => unsub();
   }, [selectedBusId]);
 
-  // Poll Backend RAM Cache for the actively inspected bus (registers Admin as activeWatcher)
   useEffect(() => {
-    if (!selectedBusId) return;
+    const timer = setInterval(() => setNowTick(Date.now()), 10000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const busPollKey = useMemo(() => buses.map((b) => b.id).sort().join(','), [buses]);
+
+  // Poll Backend RAM Cache for all buses (focused bus registers as activeWatcher)
+  useEffect(() => {
+    const ids = busPollKey ? busPollKey.split(',') : [];
+    if (ids.length === 0) return;
     let isMounted = true;
 
-    const fetchFromCache = async () => {
-      const data = await pollCachedBusLocation(selectedBusId, true);
-      if (isMounted && data && data.lat != null && data.lng != null) {
-        setCachedOverlay((prev) => ({
-          ...prev,
-          [selectedBusId]: data
-        }));
-      }
+    const fetchAllCache = async () => {
+      const results = await Promise.all(
+        ids.map(async (id) => {
+          const data = await pollCachedBusLocation(id, id === selectedBusId);
+          return [id, data];
+        })
+      );
+      if (!isMounted) return;
+      setCachedOverlay((prev) => {
+        const next = { ...prev };
+        results.forEach(([id, data]) => {
+          if (data && data.timestamp != null) {
+            next[id] = data;
+          }
+        });
+        return next;
+      });
     };
 
-    fetchFromCache();
-    const timer = setInterval(fetchFromCache, 15000);
+    fetchAllCache();
+    const timer = setInterval(fetchAllCache, 15000);
     return () => {
       isMounted = false;
       clearInterval(timer);
     };
-  }, [selectedBusId]);
+  }, [busPollKey, selectedBusId]);
 
   // Merge Firestore bus state with latest RAM-cached telemetry
   const mergedBuses = useMemo(() => {
     return buses.map((b) => {
       const cached = cachedOverlay[b.id] || cachedOverlay[b.number];
-      if (cached && cached.timestamp && cached.timestamp > (b.lastUpdated || 0)) {
+      const baseMs = typeof b.lastUpdated === 'number'
+        ? b.lastUpdated
+        : (b.updatedAt?.toMillis ? b.updatedAt.toMillis() : 0);
+      if (cached && cached.timestamp && cached.timestamp > baseMs) {
         return {
           ...b,
-          location: { lat: cached.lat, lng: cached.lng },
+          ...(cached.lat != null && cached.lng != null ? { location: { lat: cached.lat, lng: cached.lng } } : {}),
           speed: cached.speed ?? b.speed,
           isTracking: cached.isTracking ?? b.isTracking,
           lastUpdated: cached.timestamp,
@@ -70,7 +90,10 @@ export function AdminTracking() {
     });
   }, [buses, cachedOverlay]);
 
-  const summary = useMemo(() => getBusesTrackingSummary(mergedBuses, 110), [mergedBuses]);
+  const summary = useMemo(() => {
+    void nowTick;
+    return getBusesTrackingSummary(mergedBuses, 110);
+  }, [mergedBuses, nowTick]);
 
   const displayedBuses = useMemo(() => {
     const all = [...summary.liveBuses, ...summary.unavailableBuses];
@@ -82,7 +105,7 @@ export function AdminTracking() {
   const selectedBus = displayedBuses.find((b) => b.id === selectedBusId) || displayedBuses[0] || null;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-5 space-y-4 font-sans text-slate-900">
+    <div className="max-w-7xl mx-auto space-y-4 font-sans text-slate-900">
       {/* Page Header */}
       <PageHeader
         title="Fleet Live Map & Signal Monitor"
@@ -93,7 +116,7 @@ export function AdminTracking() {
           </Badge>
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Badge variant="success" dot className="px-3 py-1 text-xs">
               {summary.liveCount} Broadcasting
             </Badge>
@@ -106,11 +129,11 @@ export function AdminTracking() {
 
       {/* Admin Alert Banner when any bus live location is unavailable */}
       {summary.hasUnavailableBuses && (
-        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950 shadow-2xs">
-          <div className="flex items-start gap-2.5">
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950 shadow-2xs">
+          <div className="flex items-start gap-2.5 min-w-0">
             <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div className="text-xs sm:text-sm">
-              <span className="font-bold uppercase tracking-wider text-[10px] px-2 py-0.5 bg-amber-200 text-amber-900 rounded-md mr-2">
+            <div className="text-xs sm:text-sm min-w-0 break-words">
+              <span className="font-bold uppercase tracking-wider text-[10px] px-2 py-0.5 bg-amber-200 text-amber-900 rounded-md mr-2 inline-block">
                 Signal Alert
               </span>
               <strong>
@@ -125,6 +148,7 @@ export function AdminTracking() {
             variant="outline"
             size="xs"
             onClick={() => setStatusFilter(statusFilter === 'UNAVAILABLE' ? 'ALL' : 'UNAVAILABLE')}
+            className="w-full sm:w-auto shrink-0"
           >
             {statusFilter === 'UNAVAILABLE' ? 'Show All Buses' : 'Filter Unavailable'}
           </Button>
@@ -134,10 +158,10 @@ export function AdminTracking() {
       {/* Split-Pane Console: Map + Fleet Status Roster */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left/Main Map Canvas */}
-        <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col min-h-[500px] shadow-xs">
-          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
+        <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col min-h-[340px] sm:min-h-[500px] shadow-xs">
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-700 truncate">
                 {selectedBus ? `Focused: Bus #${selectedBus.number}` : 'All Fleet Vehicles'}
               </span>
               {selectedBus?.trackingHealth && (
@@ -147,13 +171,13 @@ export function AdminTracking() {
               )}
             </div>
             {selectedBus && (
-              <span className="text-xs font-medium text-slate-500">
+              <span className="text-xs font-medium text-slate-500 truncate max-w-full">
                 {selectedBus.trackingHealth?.broadcasterLabel}
               </span>
             )}
           </div>
 
-          <div className="flex-1 relative min-h-[440px]">
+          <div className="flex-1 relative min-h-[280px] sm:min-h-[440px]">
             <FleetMap
               buses={mergedBuses}
               selectedBusId={selectedBus?.id}
@@ -163,8 +187,8 @@ export function AdminTracking() {
         </div>
 
         {/* Right Fleet Roster & Health Sidebar */}
-        <div className="lg:col-span-4 bg-white border border-slate-200 rounded-2xl flex flex-col max-h-[550px] shadow-xs overflow-hidden">
-          <div className="p-3 border-b border-slate-200 flex items-center justify-between gap-1.5 bg-slate-50/70">
+        <div className="lg:col-span-4 bg-white border border-slate-200 rounded-2xl flex flex-col max-h-[440px] lg:max-h-[550px] shadow-xs overflow-hidden">
+          <div className="p-2.5 sm:p-3 border-b border-slate-200 flex items-center justify-between gap-1.5 bg-slate-50/70">
             {['ALL', 'LIVE', 'UNAVAILABLE'].map((tab) => (
               <button
                 key={tab}
@@ -196,11 +220,11 @@ export function AdminTracking() {
                       : 'hover:bg-slate-50'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className={`font-bold text-sm ${isSelected ? 'text-blue-900' : 'text-slate-900'}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`font-bold text-sm truncate ${isSelected ? 'text-blue-900' : 'text-slate-900'}`}>
                       Bus #{bus.number}
                     </span>
-                    <Badge variant={health.isLive ? 'success' : 'danger'} dot className="text-[10px]">
+                    <Badge variant={health.isLive ? 'success' : 'danger'} dot className="text-[10px] shrink-0">
                       {health.isLive ? 'LIVE' : 'UNAVAILABLE'}
                     </Badge>
                   </div>

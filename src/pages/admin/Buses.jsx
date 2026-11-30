@@ -187,7 +187,7 @@ export function AdminBuses() {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-6 space-y-6 text-slate-900 font-sans">
+    <div className="max-w-7xl mx-auto space-y-4 sm:space-y-6 text-slate-900 font-sans">
       {/* Header */}
       <PageHeader
         title="Fleet Registry & Crew Slots"
@@ -198,12 +198,13 @@ export function AdminBuses() {
           </Badge>
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <Button
               variant="outline"
               size="sm"
               icon={Route}
               onClick={() => navigate('/admin/routes')}
+              className="flex-1 sm:flex-none"
             >
               Route Network
             </Button>
@@ -212,6 +213,7 @@ export function AdminBuses() {
               size="sm"
               icon={Plus}
               onClick={openCreateModal}
+              className="flex-1 sm:flex-none"
             >
               Register New Bus
             </Button>
@@ -219,8 +221,99 @@ export function AdminBuses() {
         }
       />
 
-      {/* Fleet Table */}
-      <Card>
+      {/* Mobile & Tablet Card View */}
+      <div className="md:hidden space-y-3">
+        {buses.length === 0 ? (
+          <Card>
+            <div className="py-10 px-4 text-center text-xs text-slate-400">
+              No buses registered yet. Tap &quot;Register New Bus&quot; to add fleet vehicles.
+            </div>
+          </Card>
+        ) : (
+          buses.map((bus) => {
+            const health = getBusTrackingHealth(bus, 110);
+            const pDriver = bus.primaryDriver?.name || bus.driver || 'Unassigned';
+            const sDriver = bus.secondaryDriver?.name || '—';
+            const pCond = bus.primaryConductor?.name || bus.conductor || 'Unassigned';
+            const sCond = bus.secondaryConductor?.name || '—';
+
+            return (
+              <Card key={bus.id} className="p-3.5 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="font-bold text-base text-slate-900 block">Bus #{bus.number}</span>
+                    {bus.registrationNumber && (
+                      <span className="text-xs text-slate-400 block truncate">{bus.registrationNumber}</span>
+                    )}
+                  </div>
+                  <div className="text-right shrink-0">
+                    <Badge variant={health.isLive ? 'success' : 'danger'} dot>
+                      {health.isLive ? 'LIVE' : 'UNAVAILABLE'}
+                    </Badge>
+                    <span className="block text-[10px] text-slate-400 mt-0.5">{health.lastSeenText}</span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-slate-100">
+                  <div className="min-w-0">
+                    {bus.route ? (
+                      <Badge variant="primary" className="max-w-full truncate">{bus.route}</Badge>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(bus)}
+                        className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+                      >
+                        + Assign Route
+                      </button>
+                    )}
+                  </div>
+                  <span className="font-bold tabular-nums text-slate-700 shrink-0">
+                    {bus.headcount || 0} / {bus.capacity || 45} riders
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-50/80 p-2.5 rounded-xl border border-slate-100">
+                  <div className="min-w-0">
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Driver</span>
+                    <div className="font-semibold text-slate-800 truncate">P: {pDriver}</div>
+                    <div className="text-slate-500 truncate">S: {sDriver}</div>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Conductor</span>
+                    <div className="font-semibold text-slate-800 truncate">P: {pCond}</div>
+                    <div className="text-slate-500 truncate">S: {sCond}</div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    icon={Edit2}
+                    onClick={() => openEditModal(bus)}
+                    className="w-full"
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    icon={Trash2}
+                    className="w-full text-rose-600 border-rose-200 hover:bg-rose-50"
+                    onClick={() => setBusToDelete(bus)}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              </Card>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop Fleet Table */}
+      <Card className="hidden md:block">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -331,23 +424,28 @@ export function AdminBuses() {
 
       {/* Add / Edit Bus Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 space-y-4 shadow-2xl animate-scale-up">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h2 className="text-base font-bold text-slate-900">
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 max-w-md w-full max-h-[90vh] flex flex-col shadow-2xl animate-sheet-up sm:animate-slide-up overflow-hidden">
+            <div className="flex justify-center pt-2.5 pb-1 sm:hidden shrink-0">
+              <span className="w-10 h-1 rounded-full bg-slate-300" />
+            </div>
+
+            <div className="flex items-center justify-between border-b border-slate-100 px-4 sm:px-6 py-3 sm:py-4 shrink-0">
+              <h2 className="text-base font-bold text-slate-900 truncate">
                 {editingBusId ? `Edit Bus #${formData.number}` : 'Register New Bus'}
               </h2>
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
                 className="text-slate-400 hover:text-slate-700 p-1 rounded-lg cursor-pointer transition-colors"
+                aria-label="Close modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
+            <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Bus Number *
@@ -357,7 +455,7 @@ export function AdminBuses() {
                     required
                     value={formData.number}
                     onChange={(e) => setFormData({ ...formData, number: e.target.value })}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-900"
+                    className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-900"
                     placeholder="e.g. 14"
                   />
                 </div>
@@ -370,7 +468,7 @@ export function AdminBuses() {
                     type="text"
                     value={formData.registrationNumber}
                     onChange={(e) => setFormData({ ...formData, registrationNumber: e.target.value })}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-900"
+                    className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-900"
                     placeholder="MP-09-FA-1234"
                   />
                 </div>
@@ -396,7 +494,7 @@ export function AdminBuses() {
                 <select
                   value={formData.routeId || ''}
                   onChange={(e) => handleRouteSelect(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800"
+                  className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800"
                 >
                   <option value="">— Select Institutional Route —</option>
                   {routes.map((r) => (
@@ -407,7 +505,7 @@ export function AdminBuses() {
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Seating Capacity
@@ -418,7 +516,7 @@ export function AdminBuses() {
                     max="100"
                     value={formData.capacity}
                     onChange={(e) => setFormData({ ...formData, capacity: Number(e.target.value) })}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-900"
+                    className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-900"
                   />
                 </div>
 
@@ -429,7 +527,7 @@ export function AdminBuses() {
                   <select
                     value={formData.status}
                     onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800"
+                    className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800"
                   >
                     <option value="On Time">On Time</option>
                     <option value="Delayed">Delayed</option>
@@ -440,7 +538,7 @@ export function AdminBuses() {
               </div>
 
               {/* Assigned Crew (Driver & Conductor) */}
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Primary Driver
@@ -448,7 +546,7 @@ export function AdminBuses() {
                   <select
                     value={formData.driverEmail || ''}
                     onChange={(e) => setFormData({ ...formData, driverEmail: e.target.value })}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800"
+                    className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800"
                   >
                     <option value="">— Unassigned —</option>
                     {drivers.map((d) => (
@@ -466,7 +564,7 @@ export function AdminBuses() {
                   <select
                     value={formData.conductorEmail || ''}
                     onChange={(e) => setFormData({ ...formData, conductorEmail: e.target.value })}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800"
+                    className="w-full px-3 py-2 text-base sm:text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800"
                   >
                     <option value="">— Unassigned —</option>
                     {conductors.map((c) => (
@@ -478,11 +576,13 @@ export function AdminBuses() {
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="flex flex-wrap-reverse sm:flex-nowrap justify-end gap-2 pt-3 border-t border-slate-100">
                 <Button
+                  type="button"
                   variant="outline"
                   size="sm"
                   onClick={() => setIsModalOpen(false)}
+                  className="w-full sm:w-auto"
                 >
                   Cancel
                 </Button>
@@ -491,6 +591,7 @@ export function AdminBuses() {
                   size="sm"
                   type="submit"
                   isLoading={saving}
+                  className="w-full sm:w-auto"
                 >
                   {editingBusId ? 'Update Bus' : 'Register Bus'}
                 </Button>

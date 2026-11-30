@@ -1,120 +1,221 @@
 // src/contexts/AuthContext.jsx
 /**
  * Authentication Context & Security Gateway
- * 
+ *
  * Implements zero-trust role-based session management backed by Firebase Auth.
- * Security Hardening (Phase 1):
- * - Eliminates client-side auth bypass: `isAuthenticated` strictly requires an active, verified `currentUser`
- * - Prevents role escalation: Roles are loaded exclusively from authoritative Firestore records (/users or /students)
- * - Session desync protection: Automatically clears all state and localStorage tokens when Firebase Auth signs out
+ * - Eliminates client-side auth bypass: `isAuthenticated` requires an active Firebase Auth user AND valid active Firestore role
+ * - Enforces tenant isolation & automatic revocation if an Admin/Owner suspends an account
  */
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { auth, onAuthStateChanged, db, doc, getDoc, setDoc } from '../config/firebase';
-import { loginUser, loginWithGoogle, logoutUser, getCurrentSession } from '../services/auth';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import {
+  auth,
+  onAuthStateChanged,
+  db,
+  doc,
+  getDoc,
+  setDoc,
+  onSnapshot,
+  firebaseSignOut,
+  getActiveTenantKey,
+  setActiveTenantKey,
+  sanitizeTenantSlug
+} from '../config/firebase';
+import { loginUser, loginWithGoogle, logoutUser } from '../services/auth';
+import { useTenant } from './TenantContext';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
+  const { tenantKey, tenant, isSubdomainLocked, changeTenant, setOwnerDirectoryEnabled } = useTenant();
   const [currentUser, setCurrentUser] = useState(null);
   const [profile, setProfile] = useState(null);
-  // Security: Do NOT initialize role from localStorage to avoid client-side spoofing before verification
   const [role, setRole] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // Sync Firebase Auth state
+  const profileUnsubRef = useRef(null);
+
+  const clearSessionState = () => {
+    setProfile(null);
+    setRole(null);
+    setOwnerDirectoryEnabled?.(false);
+    localStorage.removeItem('isLoggedIn');
+    localStorage.removeItem('userEmail');
+    localStorage.removeItem('userRole');
+    localStorage.removeItem('userTenantId');
+    localStorage.removeItem('instituteId');
+    localStorage.removeItem('student');
+    localStorage.removeItem('adminName');
+    localStorage.removeItem('ownerName');
+  };
+
+  const applyVerifiedProfile = (data, email) => {
+    if (!data) {
+      clearSessionState();
+      return;
+    }
+
+    const resolvedRole = String(data.role || 'student').toLowerCase().trim();
+    const status = String(data.status || 'Active').trim();
+    if (resolvedRole === 'revoked' || status === 'Terminated' || status === 'Suspended') {
+      clearSessionState();
+      firebaseSignOut(auth).catch(() => {});
+      return;
+    }
+
+    const canonicalTenantId = sanitizeTenantSlug(data.tenantId) || 'default';
+    const isOwnerRole = resolvedRole === 'owner' || resolvedRole === 'superadmin';
+
+    const hydrated = {
+      ...data,
+      role: resolvedRole,
+      email,
+      tenantId: canonicalTenantId
+    };
+
+    setProfile(hydrated);
+    setRole(resolvedRole);
+    setOwnerDirectoryEnabled?.(isOwnerRole);
+
+    if (!isOwnerRole && !isSubdomainLocked && canonicalTenantId !== getActiveTenantKey()) {
+      setActiveTenantKey(canonicalTenantId);
+      changeTenant?.(canonicalTenantId);
+    }
+
+    localStorage.setItem('isLoggedIn', 'true');
+    localStorage.setItem('userRole', resolvedRole);
+    localStorage.setItem('userEmail', email);
+    localStorage.setItem('userTenantId', canonicalTenantId);
+    localStorage.setItem('instituteId', email.split('@')[1] || canonicalTenantId);
+    if (resolvedRole === 'student') {
+      localStorage.setItem('student', JSON.stringify({ id: email, email, ...hydrated }));
+    }
+  };
+
   useEffect(() => {
+    const clearProfileSub = () => {
+      if (profileUnsubRef.current) {
+        profileUnsubRef.current();
+        profileUnsubRef.current = null;
+      }
+    };
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      clearProfileSub();
       if (user) {
         setCurrentUser(user);
-        const email = user.email ? user.email.toLowerCase() : '';
+        const email = user.email ? user.email.toLowerCase().trim() : '';
 
         try {
-          // Fetch authoritative profile record from Firestore
           const userDocRef = doc(db, 'users', email);
           let userDocSnap = await getDoc(userDocRef);
           let data = null;
-          
+          let liveRef = userDocRef;
+
           if (userDocSnap.exists()) {
             data = userDocSnap.data();
           } else {
-            // Fallback: check students collection for pass holders
-            const studentDocRef = doc(db, 'students', email);
-            const studentDocSnap = await getDoc(studentDocRef);
+            let studentDocRef = doc(db, 'students', email);
+            let studentDocSnap = await getDoc(studentDocRef);
+            let inferredTenant = 'default';
+
+            if (!studentDocSnap.exists() && tenantKey && tenantKey !== 'default') {
+              const tenantStudentRef = doc(db, 'tenants', tenantKey, 'students', email);
+              const tenantStudentSnap = await getDoc(tenantStudentRef);
+              if (tenantStudentSnap.exists()) {
+                studentDocRef = tenantStudentRef;
+                studentDocSnap = tenantStudentSnap;
+                inferredTenant = tenantKey;
+              }
+            }
+
             if (studentDocSnap.exists()) {
-              data = studentDocSnap.data();
-              // Self-heal: auto-mirror to users collection
+              const sData = studentDocSnap.data();
+              inferredTenant = sanitizeTenantSlug(sData.tenantId || inferredTenant) || 'default';
+              data = { ...sData, email, role: 'student', tenantId: inferredTenant };
+              liveRef = studentDocRef;
               try {
-                await setDoc(userDocRef, {
-                  ...data,
-                  email,
-                  role: 'student'
-                }, { merge: true });
+                await setDoc(
+                  userDocRef,
+                  {
+                    name: sData.name || email.split('@')[0],
+                    email,
+                    role: 'student',
+                    status: sData.status || 'Active',
+                    tenantId: inferredTenant
+                  },
+                  { merge: true }
+                );
               } catch (syncErr) {
-                console.warn("[AuthContext] Non-blocking user doc sync notice:", syncErr);
+                console.warn('[AuthContext] Non-blocking user doc sync notice:', syncErr);
               }
             }
           }
 
           if (data) {
-            const savedTenantId = localStorage.getItem('userTenantId') || localStorage.getItem('activeTenantKey') || 'default';
-            const canonicalTenantId = data.tenantId || savedTenantId;
-            data.tenantId = canonicalTenantId;
+            applyVerifiedProfile(data, email);
 
-            // Privilege verification: Enforce verified role from document
-            const resolvedRole = (data.role || 'student').toLowerCase();
-            data.role = resolvedRole;
-            data.email = email;
-            setProfile(data);
-            setRole(resolvedRole);
-
-            // Synchronize trusted state to localStorage for non-security UI preferences
-            localStorage.setItem('isLoggedIn', 'true');
-            localStorage.setItem('userRole', resolvedRole);
-            localStorage.setItem('userEmail', email);
-            localStorage.setItem('userTenantId', canonicalTenantId);
-            localStorage.setItem('activeTenantKey', canonicalTenantId);
-            localStorage.setItem('instituteId', email.split('@')[1] || 'indoreinstitute.com');
-            if (resolvedRole === 'student') {
-              localStorage.setItem('student', JSON.stringify({ id: email, email, ...data }));
-            }
+            profileUnsubRef.current = onSnapshot(
+              liveRef,
+              (liveSnap) => {
+                if (liveSnap.exists()) {
+                  applyVerifiedProfile({ ...liveSnap.data() }, email);
+                } else {
+                  clearSessionState();
+                }
+              },
+              (err) => {
+                console.warn('[AuthContext] Live profile listener notice:', err);
+              }
+            );
           } else {
-            // Zero-Trust Guard: If no Firestore document exists, reject elevated privileges
-            console.warn(`[AuthContext] No verified Firestore profile found for authenticated user: ${email}`);
-            setRole(null);
-            setProfile(null);
+            console.warn(`[AuthContext] No verified Firestore profile found for: ${email}`);
+            clearSessionState();
           }
         } catch (e) {
-          console.error("[AuthContext] Failed to retrieve user profile from Firestore:", e);
-          setRole(null);
-          setProfile(null);
+          console.error('[AuthContext] Failed to retrieve user profile from Firestore:', e);
+          clearSessionState();
         }
       } else {
-        // User is not signed in via Firebase Auth:
-        // Invalidate all session markers immediately to prevent unauthorized route penetration
         setCurrentUser(null);
-        setProfile(null);
-        setRole(null);
-        localStorage.removeItem('isLoggedIn');
-        localStorage.removeItem('userEmail');
-        localStorage.removeItem('userRole');
-        localStorage.removeItem('userTenantId');
-        localStorage.removeItem('student');
-        localStorage.removeItem('adminName');
-        localStorage.removeItem('ownerName');
+        clearSessionState();
       }
       setLoading(false);
     });
 
-    return () => unsubscribe();
+    return () => {
+      clearProfileSub();
+      unsubscribe();
+    };
   }, []);
+
+  // Push fresh Firebase ID token to native Android background service
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.CambusBridge?.updateAuthToken || !currentUser) return;
+    let active = true;
+    const syncNativeToken = async () => {
+      try {
+        const freshToken = await currentUser.getIdToken();
+        if (active && freshToken) {
+          window.CambusBridge.updateAuthToken(freshToken);
+        }
+      } catch {
+        // ignore transient refresh failure
+      }
+    };
+    syncNativeToken();
+    const timer = setInterval(syncNativeToken, 25 * 60 * 1000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [currentUser]);
 
   const login = async (email, password, expectedRole = null) => {
     setLoading(true);
     try {
-      const res = await loginUser(email, password, expectedRole);
+      const res = await loginUser(email, password, expectedRole, { tenantKey, tenant, isSubdomainLocked });
       setCurrentUser(res.user);
-      setProfile(res.profile);
-      setRole(res.profile.role || expectedRole);
+      applyVerifiedProfile(res.profile, res.profile.email);
       return res;
     } finally {
       setLoading(false);
@@ -124,10 +225,9 @@ export function AuthProvider({ children }) {
   const loginGoogle = async (expectedRole = null) => {
     setLoading(true);
     try {
-      const res = await loginWithGoogle(expectedRole);
+      const res = await loginWithGoogle(expectedRole, { tenantKey, tenant, isSubdomainLocked });
       setCurrentUser(res.user);
-      setProfile(res.profile);
-      setRole(res.profile.role || expectedRole);
+      applyVerifiedProfile(res.profile, res.profile.email);
       return res;
     } finally {
       setLoading(false);
@@ -140,50 +240,44 @@ export function AuthProvider({ children }) {
     }
     await logoutUser();
     setCurrentUser(null);
-    setProfile(null);
-    setRole(null);
+    clearSessionState();
   };
 
   const refreshProfile = async () => {
     if (!currentUser?.email) return;
     try {
-      const email = currentUser.email.toLowerCase();
+      const email = currentUser.email.toLowerCase().trim();
       let snap = await getDoc(doc(db, 'users', email));
       if (!snap.exists()) {
         snap = await getDoc(doc(db, 'students', email));
       }
-      
+      if (!snap.exists() && tenantKey && tenantKey !== 'default') {
+        snap = await getDoc(doc(db, 'tenants', tenantKey, 'students', email));
+      }
       if (snap.exists()) {
-        const data = snap.data();
-        setProfile(data);
-        if (data.role) {
-          setRole(data.role);
-          localStorage.setItem('userRole', data.role);
-        }
-        if (data.role === 'student') {
-          localStorage.setItem('student', JSON.stringify({ id: email, email, ...data }));
-        }
+        applyVerifiedProfile({ ...snap.data() }, email);
       }
     } catch (e) {
-      console.warn("[AuthContext] Error refreshing profile:", e);
+      console.warn('[AuthContext] Error refreshing profile:', e);
     }
   };
 
   return (
-    <AuthContext.Provider value={{
-      user: currentUser ? { ...currentUser, ...profile } : null,
-      currentUser,
-      profile,
-      role,
-      tenantId: profile?.tenantId || localStorage.getItem('userTenantId') || null,
-      // Security Enforcement: Authentication MUST be validated exclusively through active Firebase user instance
-      isAuthenticated: Boolean(currentUser),
-      loading,
-      login,
-      loginGoogle,
-      logout,
-      refreshProfile
-    }}>
+    <AuthContext.Provider
+      value={{
+        currentUser,
+        user: profile,
+        profile,
+        role,
+        tenantId: profile?.tenantId || tenantKey || 'default',
+        isAuthenticated: Boolean(currentUser && role),
+        loading,
+        login,
+        loginGoogle,
+        logout,
+        refreshProfile
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
@@ -192,7 +286,7 @@ export function AuthProvider({ children }) {
 export function useAuth() {
   const context = useContext(AuthContext);
   if (!context) {
-    throw new Error("useAuth must be used within an AuthProvider");
+    throw new Error('useAuth must be used within an AuthProvider');
   }
   return context;
 }

@@ -11,16 +11,23 @@ export function StudentNotifications() {
 
   useEffect(() => {
     const unsub = subscribeToNotifications((list) => {
-      const route = profile?.busRoute || '';
+      const routeName = (profile?.busRoute || '').trim().toLowerCase();
+      const routeId = (profile?.routeId || '').trim();
       setNotifications(
-        list.filter(n => !n.targetRouteId || n.targetRouteId === 'all' || n.targetRouteId === route)
+        list.filter((n) => {
+          if (!n.targetRouteId || n.targetRouteId === 'all') return true;
+          if (routeId && n.targetRouteId === routeId) return true;
+          if (routeName && n.targetRouteId.toLowerCase() === routeName) return true;
+          if (routeName && (n.targetRouteName || '').trim().toLowerCase() === routeName) return true;
+          return false;
+        })
       );
     });
     return () => unsub();
-  }, [profile?.busRoute]);
+  }, [profile?.busRoute, profile?.routeId]);
 
   return (
-    <div className="max-w-2xl space-y-4">
+    <div className="max-w-2xl mx-auto space-y-4">
       <PageHeader title="Notifications" subtitle="Route announcements and alerts" />
 
       {notifications.length === 0 ? (

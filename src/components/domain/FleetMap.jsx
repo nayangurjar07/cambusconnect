@@ -45,10 +45,19 @@ export function FleetMap({
   const googleCampusMarkerRef = useRef(null);
   const googleInfoWindowRef = useRef(null);
 
-  // Default campus center coordinates (Indore Campus default)
+  // Default campus center coordinates (used only when tenant has no configured center)
   const defaultCenter = useMemo(() => {
     return tenant?.campusCenter || { lat: 22.7196, lng: 75.8577 };
   }, [tenant]);
+
+  const escapeHtml = (unsafe) => {
+    return String(unsafe ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  };
 
   // Load Google Maps JavaScript API via secure backend key
   useEffect(() => {
@@ -137,26 +146,34 @@ export function FleetMap({
     }
   }, [googleReady, defaultCenter, tenant]);
 
-  // Helper: Generates InfoWindow HTML content safely
+  // Helper: Generates InfoWindow HTML content with strict HTML entity escaping
   const createInfoWindowHTML = (bus, health) => {
     if (!bus) return '';
     const liveBadge = health?.isLive
       ? `<span style="font-size:10px; font-weight:700; padding:2px 8px; border-radius:6px; background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; display:inline-flex; align-items:center; gap:4px;">● LIVE</span>`
       : `<span style="font-size:10px; font-weight:700; padding:2px 8px; border-radius:6px; background:#fff1f2; color:#be123c; border:1px solid #fecdd3;">OFFLINE</span>`;
 
+    const safeBusNum = escapeHtml(bus.number || '—');
+    const safeRoute = escapeHtml(bus.route || 'Campus Route');
+    const safeBroadcaster = escapeHtml(health?.broadcasterLabel || 'Unassigned');
+    const safeSpeed = Number(bus.speed) || 0;
+    const safeHeadcount = Number(bus.headcount) || 0;
+    const safeCapacity = Number(bus.capacity) || 45;
+    const safeLastSeen = escapeHtml(health?.lastSeenText || 'Unknown');
+
     return `
-      <div style="font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 13px; min-width: 220px; padding: 4px; color: #0f172a;">
+      <div style="font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 13px; width: 100%; max-width: 215px; overflow-wrap: anywhere; padding: 2px; color: #0f172a;">
         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; margin-bottom: 8px;">
-          <span style="font-weight: 700; font-size: 14px; color: #0f172a;">Bus #${bus.number || '—'}</span>
+          <span style="font-weight: 700; font-size: 14px; color: #0f172a;">Bus #${safeBusNum}</span>
           ${liveBadge}
         </div>
         <div style="display: flex; flex-direction: column; gap: 4px; color: #475569; font-size: 12px;">
-          <div><strong style="color: #334155;">Route:</strong> ${bus.route || 'Campus Route'}</div>
-          <div><strong style="color: #334155;">Broadcaster:</strong> ${health?.broadcasterLabel || 'Unassigned'}</div>
-          <div><strong style="color: #334155;">Speed:</strong> ${bus.speed || 0} km/h</div>
-          <div><strong style="color: #334155;">Occupancy:</strong> ${bus.headcount || 0} / ${bus.capacity || 45}</div>
+          <div><strong style="color: #334155;">Route:</strong> ${safeRoute}</div>
+          <div><strong style="color: #334155;">Broadcaster:</strong> ${safeBroadcaster}</div>
+          <div><strong style="color: #334155;">Speed:</strong> ${safeSpeed} km/h</div>
+          <div><strong style="color: #334155;">Occupancy:</strong> ${safeHeadcount} / ${safeCapacity}</div>
           <div style="padding-top: 4px; border-top: 1px solid #f1f5f9; font-size: 11px; color: #64748b;">
-            Updated: ${health?.lastSeenText || 'Unknown'}
+            Updated: ${safeLastSeen}
           </div>
         </div>
       </div>
@@ -203,6 +220,17 @@ export function FleetMap({
           anchor: markerAnchor,
           labelOrigin
         });
+        if (
+          googleInfoWindowRef.current &&
+          googleInfoWindowRef.current.__openBusId === bus.id &&
+          typeof googleInfoWindowRef.current.getMap === 'function' &&
+          googleInfoWindowRef.current.getMap()
+        ) {
+          const freshHtml = createInfoWindowHTML(bus, health);
+          if (freshHtml) {
+            googleInfoWindowRef.current.setContent(freshHtml);
+          }
+        }
       } else {
         const marker = new window.google.maps.Marker({
           position: { lat, lng },
@@ -231,6 +259,7 @@ export function FleetMap({
           if (googleInfoWindowRef.current) {
             const html = createInfoWindowHTML(bus, health);
             if (html) {
+              googleInfoWindowRef.current.__openBusId = bus.id;
               googleInfoWindowRef.current.setContent(html);
               googleInfoWindowRef.current.open(gMap, marker);
             }
@@ -336,7 +365,7 @@ export function FleetMap({
       Number(focusedBus.location?.lat) === 0);
 
   return (
-    <div className={`relative w-full h-full min-h-[380px] bg-slate-100 rounded-xl overflow-hidden border border-slate-200 select-none ${className}`}>
+    <div className={`relative w-full h-full min-h-[280px] sm:min-h-[380px] bg-slate-100 rounded-xl overflow-hidden border border-slate-200 select-none ${className}`}>
       {/* Map Surface: Google Maps */}
       <div ref={googleContainerRef} className="absolute inset-0 z-0 h-full w-full" />
 

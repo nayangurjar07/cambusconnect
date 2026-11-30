@@ -1,27 +1,19 @@
 // src/services/googleMaps.js
-// Modular client service communicating with backend logic for Google Maps
-
+// Modular client service communicating exclusively with backend /api/maps-config
 import { auth } from '../config/firebase';
 
 let cachedKey = null;
 let loadPromise = null;
 
 /**
- * Fetches the Google Maps API key directly from backend logic (/api/maps-config)
+ * Fetches the Google Maps API key strictly from backend (/api/maps-config)
+ * Never stores API keys in browser localStorage.
  */
 export async function fetchBackendMapsKey() {
   if (cachedKey) return cachedKey;
 
-  // 1. Direct environment variable check
-  const envKey = import.meta.env?.VITE_GOOGLE_MAPS_API_KEY || import.meta.env?.GOOGLE_MAPS_API_KEY;
-  if (envKey) {
-    cachedKey = envKey;
-    return cachedKey;
-  }
-
-  // 2. Fetch from backend API
   try {
-    const res = await fetch('/api/maps-config');
+    const res = await fetch('/api/maps-config', { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       if (data.apiKey) {
@@ -33,41 +25,38 @@ export async function fetchBackendMapsKey() {
     console.warn('[GoogleMaps] Backend key fetch failed:', err);
   }
 
-  // 3. Fallback to runtime/storage override
-  return localStorage.getItem('custom_maps_key') || null;
+  return null;
 }
 
 /**
- * Updates or resets the Google Maps API key on the backend
- * Requires administrator authentication token.
+ * Updates or resets the Google Maps API key on the backend.
+ * Requires authenticated Platform Owner Bearer token.
  */
 export async function updateBackendMapsKey(newKey) {
-  try {
-    const headers = { 'Content-Type': 'application/json' };
-    if (auth.currentUser) {
-      const idToken = await auth.currentUser.getIdToken();
-      headers['Authorization'] = `Bearer ${idToken}`;
-    }
-
-    const res = await fetch('/api/maps-config', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ apiKey: newKey })
-    });
-
-    if (res.ok) {
-      cachedKey = newKey;
-      if (newKey) {
-        localStorage.setItem('custom_maps_key', newKey);
-      } else {
-        localStorage.removeItem('custom_maps_key');
-      }
-      return true;
-    }
-  } catch (err) {
-    console.error('[GoogleMaps] Failed to save key in backend logic:', err);
+  if (!auth.currentUser) {
+    throw new Error('Authentication required');
   }
-  return false;
+
+  const idToken = await auth.currentUser.getIdToken();
+  const res = await fetch('/api/maps-config', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${idToken}`
+    },
+    body: JSON.stringify({ apiKey: newKey })
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Server rejected key update (${res.status})`);
+  }
+
+  cachedKey = newKey || null;
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem('custom_maps_key');
+  }
+  return true;
 }
 
 /**
@@ -92,18 +81,20 @@ export function loadGoogleMaps() {
       return resolve(window.google.maps);
     }
 
-    // Retrieve key strictly from backend API endpoint
     const key = await fetchBackendMapsKey();
-
     if (!key) {
-      return reject(new Error('Google Maps key not available from backend logic'));
+      loadPromise = null;
+      return reject(new Error('Google Maps key not configured on backend server'));
     }
 
-    // Setup global callback hook
     const existingCallback = window.initMap;
-    window.initMap = function() {
+    window.initMap = function () {
       if (typeof existingCallback === 'function') {
-        try { existingCallback(); } catch (e) { console.warn('Previous initMap error:', e); }
+        try {
+          existingCallback();
+        } catch (e) {
+          console.warn('Previous initMap error:', e);
+        }
       }
       window.__googleMapsReady = true;
       if (window.google && window.google.maps) {
@@ -111,21 +102,20 @@ export function loadGoogleMaps() {
       }
     };
 
-    // Check if script tag is already in DOM
     let script = document.querySelector('script[data-gmaps="true"]');
     if (!script) {
       script = document.createElement('script');
       script.setAttribute('data-gmaps', 'true');
-      script.src = `https://maps.googleapis.com/maps/api/js?key=${key}&callback=initMap&libraries=geometry`;
+      script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&callback=initMap&libraries=geometry&loading=async`;
       script.async = true;
       script.defer = true;
       script.onerror = (err) => {
+        loadPromise = null;
         console.error('Failed to load Google Maps SDK:', err);
         reject(err);
       };
       document.head.appendChild(script);
     } else {
-      // Script already attached, poll or await
       const checkInterval = setInterval(() => {
         if (window.google && window.google.maps) {
           clearInterval(checkInterval);
@@ -138,6 +128,7 @@ export function loadGoogleMaps() {
         if (window.google && window.google.maps) {
           resolve(window.google.maps);
         } else {
+          loadPromise = null;
           reject(new Error('Timeout waiting for Google Maps SDK'));
         }
       }, 10000);

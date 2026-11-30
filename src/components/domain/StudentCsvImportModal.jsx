@@ -149,7 +149,7 @@ export function StudentCsvImportModal({ isOpen, onClose, schema = DEFAULT_STUDEN
       isOpen={isOpen}
       onClose={handleClose}
       title="Batch Import Student Directory (CSV)"
-      className="max-w-4xl"
+      size="xl"
     >
       <div className="space-y-4">
         {/* Step 1 & 2 Actions */}
@@ -194,18 +194,18 @@ export function StudentCsvImportModal({ isOpen, onClose, schema = DEFAULT_STUDEN
         {/* Preview and Validation Report */}
         {file && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between p-3 bg-white border border-gray-200 rounded-lg">
-              <div className="flex items-center gap-3">
-                <FileText className="w-5 h-5 text-gray-600" />
-                <div>
-                  <span className="text-xs font-bold text-gray-900">{file.name}</span>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 bg-white border border-gray-200 rounded-lg">
+              <div className="flex items-center gap-3 min-w-0">
+                <FileText className="w-5 h-5 text-gray-600 shrink-0" />
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-gray-900 block truncate">{file.name}</span>
                   <span className="text-[11px] text-gray-500 block">
                     {(file.size / 1024).toFixed(1)} KB • {parsedRows.length} total rows parsed
                   </span>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <Badge variant={validRows.length > 0 ? 'success' : 'neutral'}>
                   {validRows.length} Valid
                 </Badge>
@@ -222,9 +222,9 @@ export function StudentCsvImportModal({ isOpen, onClose, schema = DEFAULT_STUDEN
 
             {/* Error Report Banner */}
             {invalidRows.length > 0 && (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-md flex items-center justify-between gap-3 text-xs text-red-800">
-                <div className="flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+              <div className="p-3 bg-red-50 border border-red-200 rounded-md flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-red-800">
+                <div className="flex items-start sm:items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5 sm:mt-0" />
                   <span>
                     Found {invalidRows.length} rows with errors (missing required fields or invalid formats).
                     These rows will be skipped during import.
@@ -236,6 +236,7 @@ export function StudentCsvImportModal({ isOpen, onClose, schema = DEFAULT_STUDEN
                   size="sm"
                   icon={Download}
                   onClick={handleDownloadErrorCsv}
+                  className="w-full sm:w-auto shrink-0"
                 >
                   Export Error Rows
                 </Button>
@@ -243,8 +244,8 @@ export function StudentCsvImportModal({ isOpen, onClose, schema = DEFAULT_STUDEN
             )}
 
             {/* Data Preview Table */}
-            <div className="border border-gray-200 rounded-md max-h-64 overflow-y-auto">
-              <table className="w-full text-left text-xs">
+            <div className="border border-gray-200 rounded-md max-h-64 overflow-y-auto overflow-x-auto">
+              <table className="w-full min-w-[600px] text-left text-xs">
                 <thead className="bg-gray-50 border-b border-gray-200 sticky top-0">
                   <tr>
                     <th className="px-3 py-2 font-medium text-gray-600">Row</th>

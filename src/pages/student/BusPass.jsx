@@ -4,7 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PassCard } from '../../components/domain/PassCard';
-import { db, doc, onSnapshot, setDoc, serverTimestamp } from '../../config/firebase';
+import { db, doc, getDoc, onSnapshot, setDoc, serverTimestamp, tenantDoc, getActiveTenantKey } from '../../config/firebase';
 import { Smartphone, RefreshCw, ShieldAlert, CheckCircle2 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 
@@ -40,26 +40,26 @@ export function StudentBusPass() {
   useEffect(() => {
     if (!studentEmail) return;
 
-    // Listen to students collection doc or users doc
-    const studentRef = doc(db, 'students', studentEmail);
+    let bindAttempted = false;
+    const studentRef = tenantDoc('students', studentEmail, profile?.tenantId || getActiveTenantKey());
     const unsub = onSnapshot(studentRef, async (snap) => {
       let data = snap.data();
       if (!data) {
-        // Check users doc
         const userRef = doc(db, 'users', studentEmail);
-        const userSnap = await snap.ref.firestore.doc(`users/${studentEmail}`).get().catch(() => null);
+        const userSnap = await getDoc(userRef).catch(() => null);
         data = userSnap?.data() || null;
       }
 
       if (data) {
         const boundDevice = data.activeDeviceSessionId || null;
         const lockedUntil = data.deviceSwitchLockedUntil ? new Date(data.deviceSwitchLockedUntil).getTime() : 0;
-        
+
         setActiveDeviceSessionId(boundDevice);
         setDeviceSwitchLockedUntil(lockedUntil);
 
         if (!boundDevice) {
-          // Auto-bind current device on initial pass access
+          if (bindAttempted) return;
+          bindAttempted = true;
           try {
             const nextLockedUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
             await setDoc(studentRef, {
@@ -104,7 +104,7 @@ export function StudentBusPass() {
     if (!studentEmail) return;
     setClaimingDevice(true);
     try {
-      const studentRef = doc(db, 'students', studentEmail);
+      const studentRef = tenantDoc('students', studentEmail, profile?.tenantId || getActiveTenantKey());
       const nextLockedUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
       await setDoc(studentRef, {

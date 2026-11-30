@@ -1,5 +1,5 @@
 // src/pages/Login.jsx
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { 
   Bus, 
@@ -23,8 +23,8 @@ import { Card } from '../components/ui/Card';
 export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, loginGoogle } = useAuth();
-  const { tenant } = useTenant();
+  const { login, loginGoogle, isAuthenticated, role, loading } = useAuth();
+  const { tenant, tenantKey, tenantNotFound, tenantStatus, isSubdomainLocked } = useTenant();
   const { showError, showSuccess } = useToast();
 
   const [selectedRole, setSelectedRole] = useState('student');
@@ -41,6 +41,14 @@ export function LoginPage() {
     if (r === 'driver' || r === 'conductor') return '/driver/dashboard';
     return '/student/home';
   };
+
+  useEffect(() => {
+    if (!loading && isAuthenticated && role) {
+      const from = location.state?.from?.pathname;
+      const destination = getDestination({ role }, role);
+      navigate(from && from !== '/login' ? from : destination, { replace: true });
+    }
+  }, [loading, isAuthenticated, role, location.state, navigate]);
 
   const handleGoogleSignIn = async () => {
     setIsLoading(true);
@@ -107,23 +115,35 @@ export function LoginPage() {
   return (
     <div className="min-h-screen bg-slate-50/60 text-slate-900 flex flex-col justify-between font-sans">
       {/* Top Simple Nav */}
-      <header className="px-6 py-4 flex items-center justify-between border-b border-slate-200/70 bg-white sticky top-0 z-20">
+      <header className="px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between border-b border-slate-200/70 bg-white sticky top-0 z-20">
         <Link to="/" className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-2xl bg-blue-600 flex items-center justify-center text-white shadow-sm shadow-blue-500/25">
+          <div
+            className="w-9 h-9 rounded-2xl flex items-center justify-center text-white shadow-sm"
+            style={{ backgroundColor: tenant?.branding?.colors?.primary || '#2563eb' }}
+          >
             <Bus className="w-5 h-5" />
           </div>
           <div>
-            <span className="font-bold text-sm text-slate-900 block leading-tight">Cambus Connect</span>
-            <span className="text-[10px] text-slate-400 font-medium">Campus Mobility</span>
+            <span className="font-bold text-sm text-slate-900 block leading-tight">
+              {tenantKey !== 'default' && tenant?.branding?.name ? tenant.branding.name : 'Cambus Connect'}
+            </span>
+            <span className="text-[10px] text-slate-400 font-medium">
+              {tenantKey !== 'default' ? `${tenant?.branding?.shortName || tenantKey.toUpperCase()} Campus Portal` : 'Campus Mobility'}
+            </span>
           </div>
         </Link>
+        {isSubdomainLocked && tenantKey !== 'default' && (
+          <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+            {tenant?.branding?.shortName || tenantKey.toUpperCase()}
+          </span>
+        )}
       </header>
 
       {/* Main Login Card */}
-      <div className="flex-1 flex items-center justify-center p-4 my-8">
-        <div className="w-full max-w-md space-y-5">
+      <div className="flex-1 flex items-center justify-center p-4 my-4 sm:my-8">
+        <div className="w-full max-w-md space-y-4 sm:space-y-5">
           <div className="text-center space-y-1.5">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
               Welcome back
             </h1>
             <p className="text-xs text-slate-500">
@@ -144,7 +164,7 @@ export function LoginPage() {
                     setSelectedRole(r.id);
                     setErrorMessage('');
                   }}
-                  className={`py-2 px-1 rounded-xl text-xs font-semibold flex flex-col items-center gap-1 transition-all ${
+                  className={`py-2 px-1 rounded-xl text-xs font-semibold flex flex-col items-center gap-1 transition-all cursor-pointer ${
                     isSelected
                       ? 'bg-white text-blue-600 shadow-sm shadow-slate-200'
                       : 'text-slate-500 hover:text-slate-800'
@@ -158,7 +178,19 @@ export function LoginPage() {
           </div>
 
           {/* Login Form Container */}
-          <div className="p-6 bg-white border border-slate-200/80 rounded-3xl shadow-[0_4px_25px_rgba(0,0,0,0.04)]">
+          <div className="p-4 sm:p-6 bg-white border border-slate-200/80 rounded-2xl sm:rounded-3xl shadow-[0_4px_25px_rgba(0,0,0,0.04)]">
+            {tenantNotFound && isSubdomainLocked && tenantKey !== 'default' && (
+              <div className="mb-4 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span className="font-medium">No campus tenant matches subdomain &ldquo;{tenantKey}&rdquo;. Only Platform Owners can sign in here to provision it.</span>
+              </div>
+            )}
+            {!tenantNotFound && (tenantStatus === 'suspended' || tenantStatus === 'decommissioned') && (
+              <div className="mb-4 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                <span className="font-medium">This campus portal is temporarily suspended. Please contact your campus transport coordinator.</span>
+              </div>
+            )}
             {errorMessage && (
               <div className="mb-4 p-3 rounded-2xl bg-red-50 border border-red-200/80 text-red-700 text-xs flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
@@ -179,7 +211,7 @@ export function LoginPage() {
                     placeholder={selectedRole === 'student' ? 'e.g. 0827CS211001 or student email' : 'staff@institution.edu'}
                     value={email}
                     onChange={(e) => { setEmail(e.target.value); setErrorMessage(''); }}
-                    className="w-full bg-slate-50/50 border border-slate-200 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 focus:bg-white transition-all font-medium"
+                    className="w-full bg-slate-50/50 border border-slate-200 rounded-xl pl-10 pr-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 focus:bg-white transition-all font-medium"
                   />
                 </div>
               </div>
@@ -196,7 +228,7 @@ export function LoginPage() {
                     placeholder="Enter your account password"
                     value={password}
                     onChange={(e) => { setPassword(e.target.value); setErrorMessage(''); }}
-                    className="w-full bg-slate-50/50 border border-slate-200 rounded-xl pl-10 pr-10 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 focus:bg-white transition-all font-medium"
+                    className="w-full bg-slate-50/50 border border-slate-200 rounded-xl pl-10 pr-10 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 focus:bg-white transition-all font-medium"
                   />
                   <button
                     type="button"

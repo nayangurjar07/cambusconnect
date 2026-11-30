@@ -201,10 +201,10 @@ export function StudentLostFound() {
                   }`}>
                     <Package className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h4 className="text-sm font-semibold text-gray-900 truncate">{title}</h4>
-                      <Badge variant={status.toLowerCase() === 'found' ? 'success' : 'warning'}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                      <h4 className="text-sm font-semibold text-gray-900 truncate max-w-full">{title}</h4>
+                      <Badge variant={status.toLowerCase() === 'found' ? 'success' : 'warning'} className="shrink-0">
                         {status}
                       </Badge>
                     </div>
@@ -306,7 +306,7 @@ export function StudentLostFound() {
               placeholder="Color, distinctive marks, stickers, bag compartments, etc..."
               value={formData.description}
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-              className="w-full bg-white border border-gray-300 rounded-md p-2.5 text-xs text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-1 focus:ring-blue-600 focus:border-blue-600"
+              className="w-full bg-white border border-gray-300 rounded-md p-2.5 text-base sm:text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-1 focus:ring-blue-600 focus:border-blue-600"
             />
           </div>
 
@@ -341,21 +341,21 @@ export function StudentLostFound() {
             </div>
 
             <div className="p-3 bg-gray-50 rounded-lg text-left text-xs space-y-1.5 border border-gray-200">
-              <div className="flex justify-between">
-                <span className="text-gray-400">Item:</span>
-                <span className="font-medium text-gray-800">{successReport.itemName}</span>
+              <div className="flex justify-between gap-2">
+                <span className="text-gray-400 shrink-0">Item:</span>
+                <span className="font-medium text-gray-800 text-right truncate min-w-0">{successReport.itemName}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-gray-400">Location:</span>
-                <span className="font-medium text-gray-800">{successReport.location}</span>
+              <div className="flex justify-between gap-2">
+                <span className="text-gray-400 shrink-0">Location:</span>
+                <span className="font-medium text-gray-800 text-right truncate min-w-0">{successReport.location}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-gray-400">Date:</span>
-                <span className="font-medium text-gray-800">{successReport.date}</span>
+              <div className="flex justify-between gap-2">
+                <span className="text-gray-400 shrink-0">Date:</span>
+                <span className="font-medium text-gray-800 text-right shrink-0">{successReport.date}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-gray-400">Status:</span>
-                <span className="font-semibold text-amber-600">Pending Review</span>
+              <div className="flex justify-between gap-2">
+                <span className="text-gray-400 shrink-0">Status:</span>
+                <span className="font-semibold text-amber-600 shrink-0">Pending Review</span>
               </div>
             </div>
 

@@ -1,38 +1,55 @@
 // src/services/workforce.js
-import { 
-  db, 
-  collection, 
-  doc, 
-  getDoc, 
-  getDocs, 
-  setDoc, 
-  updateDoc, 
-  deleteDoc, 
-  query, 
-  where, 
-  orderBy, 
-  limit, 
-  onSnapshot, 
+import {
+  db,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  query,
+  where,
+  orderBy,
+  limit,
+  onSnapshot,
   serverTimestamp,
-  createSecondaryAuthUser
+  createSecondaryAuthUser,
+  getActiveTenantKey,
+  tenantCollection,
+  tenantDoc
 } from '../config/firebase';
+
+const STAFF_ROLES = new Set(['driver', 'conductor', 'staff', 'admin']);
 
 // ==========================================
 // STAFF & USERS
 // ==========================================
 
 export function subscribeToStaff(onUpdate, onError) {
+  const tenantKey = getActiveTenantKey();
   const usersCol = collection(db, 'users');
-  // Firestore allows query where role in ['driver', 'conductor', 'staff']
-  const q = query(usersCol, where('role', 'in', ['driver', 'conductor', 'staff', 'admin']));
-  
-  return onSnapshot(q, (snapshot) => {
-    const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-    onUpdate(list);
-  }, (err) => {
-    console.error("Error subscribing to staff:", err);
-    if (onError) onError(err);
-  });
+  const q =
+    tenantKey && tenantKey !== 'default'
+      ? query(usersCol, where('tenantId', '==', tenantKey))
+      : query(usersCol, where('role', 'in', ['driver', 'conductor', 'staff', 'admin']));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((u) => {
+          const r = String(u.role || '').toLowerCase();
+          const uTenant = String(u.tenantId || 'default').toLowerCase();
+          return STAFF_ROLES.has(r) && uTenant === tenantKey;
+        });
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Error subscribing to staff:', err);
+      if (onError) onError(err);
+    }
+  );
 }
 
 export function getStaffRoleLabel(role, roleTier) {
@@ -56,7 +73,7 @@ export function validateStaffRoleConflict(staffList, busNumber, role, roleTier, 
   const cleanEmail = currentEmail ? String(currentEmail).trim().toLowerCase() : null;
   const targetTier = roleTier || 'primary';
 
-  const conflictingMember = staffList.find(s => {
+  const conflictingMember = staffList.find((s) => {
     if (cleanEmail && s.email && s.email.toLowerCase() === cleanEmail) return false;
     if (s.status === 'Terminated' || s.role === 'revoked') return false;
     const sBus = String(s.assignedBus || '').trim().toLowerCase();
@@ -81,16 +98,15 @@ export function validateStaffRoleConflict(staffList, busNumber, role, roleTier, 
 
 export async function syncStaffToBus(busNumber, staffData, oldBusNumber = null) {
   try {
-    const busesCol = collection(db, 'buses');
+    const busesCol = tenantCollection('buses');
     const cleanEmail = staffData.email?.toLowerCase().trim() || '';
 
-    // If staff was previously on a different bus, remove them from that bus
     if (oldBusNumber && String(oldBusNumber).trim() !== String(busNumber || '').trim()) {
       const oldQ = query(busesCol, where('number', '==', String(oldBusNumber).trim()));
       const oldSnap = await getDocs(oldQ);
       if (!oldSnap.empty) {
         const oldBusDoc = oldSnap.docs[0];
-        const oldBusRef = doc(db, 'buses', oldBusDoc.id);
+        const oldBusRef = tenantDoc('buses', oldBusDoc.id);
         const oldData = oldBusDoc.data();
         const oldUpdate = {};
 
@@ -107,7 +123,7 @@ export async function syncStaffToBus(busNumber, staffData, oldBusNumber = null) 
             oldUpdate.secondaryDriver = null;
           }
           if (Array.isArray(oldData.driverEmails)) {
-            oldUpdate.driverEmails = oldData.driverEmails.filter(e => e.toLowerCase() !== cleanEmail);
+            oldUpdate.driverEmails = oldData.driverEmails.filter((e) => e.toLowerCase() !== cleanEmail);
           }
         } else if (staffData.role === 'conductor') {
           if (oldData.primaryConductor?.email?.toLowerCase() === cleanEmail || oldData.conductorEmail?.toLowerCase() === cleanEmail) {
@@ -121,7 +137,7 @@ export async function syncStaffToBus(busNumber, staffData, oldBusNumber = null) 
             oldUpdate.secondaryConductor = null;
           }
           if (Array.isArray(oldData.conductorEmails)) {
-            oldUpdate.conductorEmails = oldData.conductorEmails.filter(e => e.toLowerCase() !== cleanEmail);
+            oldUpdate.conductorEmails = oldData.conductorEmails.filter((e) => e.toLowerCase() !== cleanEmail);
           }
         }
         if (Object.keys(oldUpdate).length > 0) {
@@ -136,7 +152,7 @@ export async function syncStaffToBus(busNumber, staffData, oldBusNumber = null) 
     const snap = await getDocs(q);
     if (!snap.empty) {
       const busDoc = snap.docs[0];
-      const busRef = doc(db, 'buses', busDoc.id);
+      const busRef = tenantDoc('buses', busDoc.id);
       const busData = busDoc.data();
       const role = staffData.role;
       const tier = staffData.roleTier || 'primary';
@@ -159,7 +175,7 @@ export async function syncStaffToBus(busNumber, staffData, oldBusNumber = null) 
           busUpdate.secondaryDriver = staffObj;
         }
         const existingEmails = Array.isArray(busData.driverEmails) ? [...busData.driverEmails] : [];
-        if (staffObj.email && !existingEmails.some(e => e.toLowerCase() === staffObj.email)) {
+        if (staffObj.email && !existingEmails.some((e) => e.toLowerCase() === staffObj.email)) {
           existingEmails.push(staffObj.email);
         }
         busUpdate.driverEmails = existingEmails;
@@ -174,7 +190,7 @@ export async function syncStaffToBus(busNumber, staffData, oldBusNumber = null) 
           busUpdate.secondaryConductor = staffObj;
         }
         const existingEmails = Array.isArray(busData.conductorEmails) ? [...busData.conductorEmails] : [];
-        if (staffObj.email && !existingEmails.some(e => e.toLowerCase() === staffObj.email)) {
+        if (staffObj.email && !existingEmails.some((e) => e.toLowerCase() === staffObj.email)) {
           existingEmails.push(staffObj.email);
         }
         busUpdate.conductorEmails = existingEmails;
@@ -185,12 +201,16 @@ export async function syncStaffToBus(busNumber, staffData, oldBusNumber = null) 
       }
     }
   } catch (err) {
-    console.warn("Could not sync staff to bus document:", err);
+    console.warn('Could not sync staff to bus document:', err);
   }
 }
 
 export async function createStaffMember(data) {
-  const email = data.email.toLowerCase().trim();
+  const email = String(data.email || '').toLowerCase().trim();
+  const tenantId = getActiveTenantKey();
+
+  const requestedRole = String(data.role || 'driver').toLowerCase().trim();
+  const role = ['driver', 'conductor', 'staff', 'admin'].includes(requestedRole) ? requestedRole : 'driver';
 
   if (data.password) {
     try {
@@ -202,23 +222,24 @@ export async function createStaffMember(data) {
     }
   }
 
-  const role = data.role || 'driver';
-  const roleTier = (role === 'driver' || role === 'conductor') ? (data.roleTier || 'primary') : null;
+  const roleTier = role === 'driver' || role === 'conductor' ? (data.roleTier || 'primary') : null;
   const staffRoleLabel = getStaffRoleLabel(role, roleTier);
 
   const docRef = doc(db, 'users', email);
   await setDoc(docRef, {
-    name: data.name,
+    name: String(data.name || '').trim(),
     email,
     role,
     roleTier,
     staffRoleLabel,
-    phone: data.phone || '',
-    assignedBus: data.assignedBus || '',
-    assignedBusId: data.assignedBusId || '',
-    licenseNumber: data.licenseNumber || '',
+    tenantId,
+    phone: String(data.phone || '').trim(),
+    assignedBus: String(data.assignedBus || '').trim(),
+    assignedBusId: String(data.assignedBusId || '').trim(),
+    licenseNumber: String(data.licenseNumber || '').trim(),
     status: data.status || 'Active',
-    createdAt: serverTimestamp()
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
   });
 
   if (data.assignedBus) {
@@ -235,8 +256,9 @@ export async function createStaffMember(data) {
 }
 
 export async function updateStaffMember(email, data) {
-  const cleanEmail = email.toLowerCase().trim();
+  const cleanEmail = String(email || '').toLowerCase().trim();
   const docRef = doc(db, 'users', cleanEmail);
+  const tenantId = getActiveTenantKey();
 
   let oldBusNumber = null;
   try {
@@ -244,31 +266,47 @@ export async function updateStaffMember(email, data) {
     if (existingSnap.exists()) {
       oldBusNumber = existingSnap.data()?.assignedBus || null;
     }
-  } catch (_) {}
+  } catch {
+    // ignore read miss
+  }
 
-  const role = data.role || 'driver';
-  const roleTier = (role === 'driver' || role === 'conductor') ? (data.roleTier || 'primary') : null;
+  const requestedRole = String(data.role || 'driver').toLowerCase().trim();
+  const role = ['driver', 'conductor', 'staff', 'admin', 'revoked'].includes(requestedRole) ? requestedRole : 'driver';
+  const roleTier = role === 'driver' || role === 'conductor' ? (data.roleTier || 'primary') : null;
   const staffRoleLabel = getStaffRoleLabel(role, roleTier);
 
-  await updateDoc(docRef, {
-    ...data,
+  const safeUpdate = {
     role,
     roleTier,
     staffRoleLabel,
+    tenantId,
     updatedAt: serverTimestamp()
-  });
+  };
 
-  await syncStaffToBus(data.assignedBus || '', {
-    name: data.name,
-    email: cleanEmail,
-    role,
-    roleTier,
-    phone: data.phone
-  }, oldBusNumber);
+  if (data.name !== undefined) safeUpdate.name = String(data.name || '').trim();
+  if (data.phone !== undefined) safeUpdate.phone = String(data.phone || '').trim();
+  if (data.assignedBus !== undefined) safeUpdate.assignedBus = String(data.assignedBus || '').trim();
+  if (data.assignedBusId !== undefined) safeUpdate.assignedBusId = String(data.assignedBusId || '').trim();
+  if (data.licenseNumber !== undefined) safeUpdate.licenseNumber = String(data.licenseNumber || '').trim();
+  if (data.status !== undefined) safeUpdate.status = String(data.status || 'Active').trim();
+
+  await updateDoc(docRef, safeUpdate);
+
+  await syncStaffToBus(
+    data.assignedBus || '',
+    {
+      name: data.name,
+      email: cleanEmail,
+      role,
+      roleTier,
+      phone: data.phone
+    },
+    oldBusNumber
+  );
 }
 
 export async function deleteStaffMember(email) {
-  const cleanEmail = email.toLowerCase().trim();
+  const cleanEmail = String(email || '').toLowerCase().trim();
   const docRef = doc(db, 'users', cleanEmail);
 
   let oldBusNumber = null;
@@ -280,9 +318,10 @@ export async function deleteStaffMember(email) {
       oldBusNumber = d?.assignedBus || null;
       role = d?.role || 'driver';
     }
-  } catch (_) {}
+  } catch {
+    // ignore read miss
+  }
 
-  // Soft-delete: Revoke all administrative and operational privileges
   await updateDoc(docRef, {
     status: 'Terminated',
     role: 'revoked',
@@ -324,55 +363,58 @@ export function format12to24(time12) {
 }
 
 export const DEFAULT_SHIFTS = [];
+const FALLBACK_SHIFT_1 = { id: 'shift_1', name: 'Morning Shift', startTime: '08:30', endTime: '16:30', enabled: true };
+const FALLBACK_SHIFT_2 = { id: 'shift_2', name: 'Afternoon Shift', startTime: '12:00', endTime: '17:30', enabled: false };
 
 export function subscribeToShiftConfig(onUpdate, onError) {
-  const docRef = doc(db, 'settings', 'shiftConfig');
-  return onSnapshot(docRef, (docSnap) => {
-    if (docSnap.exists()) {
-      const data = docSnap.data();
-      let shifts = [];
-      if (Array.isArray(data.shifts) && data.shifts.length > 0) {
-        shifts = data.shifts;
+  const docRef = tenantDoc('settings', 'shiftConfig');
+  return onSnapshot(
+    docRef,
+    (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        let shifts = [];
+        if (Array.isArray(data.shifts) && data.shifts.length > 0) {
+          shifts = data.shifts;
+        } else {
+          const s1 = {
+            id: 'shift_1',
+            name: data.shift1Name || 'Shift 1',
+            enabled: true,
+            startTime: data.shift1Timing ? format12to24(data.shift1Timing.split('-')[0]) : '08:30',
+            endTime: data.shift1Timing ? format12to24(data.shift1Timing.split('-')[1]) : '16:30',
+            activeDays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat']
+          };
+          const s2 = {
+            id: 'shift_2',
+            name: data.shift2Name || 'Shift 2',
+            enabled: Boolean(data.enableShift2),
+            startTime: data.shift2Timing ? format12to24(data.shift2Timing.split('-')[0]) : '12:00',
+            endTime: data.shift2Timing ? format12to24(data.shift2Timing.split('-')[1]) : '17:30',
+            activeDays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat']
+          };
+          shifts = [s1, s2];
+        }
+        onUpdate(shifts, data);
       } else {
-        // Fallback & Migrate legacy shift1Timing/shift2Timing
-        const s1 = {
-          id: 'shift_1',
-          name: data.shift1Name || 'Shift 1',
-          enabled: true,
-          startTime: data.shift1Timing ? format12to24(data.shift1Timing.split('-')[0]) : '08:30',
-          endTime: data.shift1Timing ? format12to24(data.shift1Timing.split('-')[1]) : '16:30',
-          activeDays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat']
-        };
-        const s2 = {
-          id: 'shift_2',
-          name: data.shift2Name || 'Shift 2',
-          enabled: Boolean(data.enableShift2),
-          startTime: data.shift2Timing ? format12to24(data.shift2Timing.split('-')[0]) : '12:00',
-          endTime: data.shift2Timing ? format12to24(data.shift2Timing.split('-')[1]) : '17:30',
-          activeDays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat']
-        };
-        shifts = [s1, s2];
+        onUpdate(DEFAULT_SHIFTS, {});
       }
-      onUpdate(shifts, data);
-    } else {
-      onUpdate(DEFAULT_SHIFTS, {});
+    },
+    (err) => {
+      console.warn('Shift configuration subscription error:', err);
+      if (onError) onError(err);
     }
-  }, (err) => {
-    console.warn("Shift configuration subscription error:", err);
-    if (onError) onError(err);
-  });
+  );
 }
 
-export async function saveShiftConfig(shifts) {
-  const docRef = doc(db, 'settings', 'shiftConfig');
-  
-  // Also preserve backward compatibility fields for legacy readers
-  const s1 = shifts[0] || DEFAULT_SHIFTS[0];
-  const s2 = shifts[1] || DEFAULT_SHIFTS[1];
+export async function saveShiftConfig(shifts = []) {
+  const docRef = tenantDoc('settings', 'shiftConfig');
+  const s1 = shifts[0] || FALLBACK_SHIFT_1;
+  const s2 = shifts[1] || FALLBACK_SHIFT_2;
 
   const payload = {
     shifts,
-    // Backward compatibility layer
+    tenantId: getActiveTenantKey(),
     shift1Name: s1.name,
     shift1Timing: `${format24to12(s1.startTime)} - ${format24to12(s1.endTime)}`,
     shift2Name: s2.name,
@@ -385,30 +427,38 @@ export async function saveShiftConfig(shifts) {
 }
 
 export function subscribeToActiveRuns(onUpdate, onError) {
-  const q = query(collection(db, 'driverSessions'), where('status', '==', 'Active'));
-  return onSnapshot(q, (snapshot) => {
-    const list = [];
-    snapshot.forEach(d => list.push({ id: d.id, ...d.data() }));
-    onUpdate(list);
-  }, (err) => {
-    console.warn("Active runs subscription error:", err);
-    if (onError) onError(err);
-  });
+  const q = query(tenantCollection('driverSessions'), where('status', '==', 'Active'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = [];
+      snapshot.forEach((d) => list.push({ id: d.id, ...d.data() }));
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('Active runs subscription error:', err);
+      if (onError) onError(err);
+    }
+  );
 }
 
 export function subscribeToShiftHistory(onUpdate, onError, maxItems = 50) {
   const q = query(
-    collection(db, 'driverSessions'), 
-    where('status', '==', 'Stopped'), 
-    orderBy('startTime', 'desc'), 
+    tenantCollection('driverSessions'),
+    where('status', '==', 'Stopped'),
+    orderBy('startTime', 'desc'),
     limit(maxItems)
   );
-  return onSnapshot(q, (snapshot) => {
-    const list = [];
-    snapshot.forEach(d => list.push({ id: d.id, ...d.data() }));
-    onUpdate(list);
-  }, (err) => {
-    console.warn("Shift history subscription error:", err);
-    if (onError) onError(err);
-  });
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = [];
+      snapshot.forEach((d) => list.push({ id: d.id, ...d.data() }));
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('Shift history subscription error:', err);
+      if (onError) onError(err);
+    }
+  );
 }

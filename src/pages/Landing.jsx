@@ -34,19 +34,19 @@ export function LandingPage() {
   return (
     <div className="min-h-screen bg-white text-gray-900 flex flex-col">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-50 bg-white border-b border-gray-200 px-6 py-3 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-md bg-gray-900 flex items-center justify-center text-white">
+      <header className="sticky top-0 z-50 bg-white border-b border-gray-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-md bg-gray-900 flex items-center justify-center text-white shrink-0">
             <Bus className="w-4 h-4" />
           </div>
-          <div>
-            <span className="font-semibold text-base text-gray-900">Cambus Connect</span>
-            <span className="hidden sm:inline text-xs text-gray-500 font-medium ml-2">Campus Mobility</span>
+          <div className="min-w-0">
+            <span className="font-semibold text-sm sm:text-base text-gray-900 truncate block">Cambus Connect</span>
+            <span className="hidden sm:inline text-xs text-gray-500 font-medium">Campus Mobility</span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Link to="/login">
+        <div className="flex items-center gap-2 shrink-0">
+          <Link to="/login" className="hidden sm:inline-block">
             <Button variant="outline" size="sm">
               Sign In
             </Button>
@@ -60,7 +60,7 @@ export function LandingPage() {
       </header>
 
       {/* Hero Section */}
-      <section className="pt-20 pb-16 px-6 border-b border-gray-100 bg-gray-50/50 flex-1 flex flex-col items-center justify-center text-center">
+      <section className="pt-12 pb-12 sm:pt-20 sm:pb-16 px-4 sm:px-6 border-b border-gray-100 bg-gray-50/50 flex-1 flex flex-col items-center justify-center text-center">
         <div className="max-w-3xl mx-auto space-y-5">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-blue-50 border border-blue-200 text-xs font-medium text-blue-700">
             <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
@@ -103,8 +103,8 @@ export function LandingPage() {
               <div className="text-xl font-semibold text-gray-900">Multi-Tenant</div>
               <div className="text-xs text-gray-500 mt-0.5">Campus Data Isolation</div>
             </div>
-            <div className="p-2">
-              <div className="text-xl font-semibold text-gray-900 whitespace-nowrap">Anti-Passback</div>
+            <div className="p-2 min-w-0">
+              <div className="text-lg sm:text-xl font-semibold text-gray-900 break-words">Anti-Passback</div>
               <div className="text-xs text-gray-500 mt-0.5">Fraud Prevention Lock</div>
             </div>
           </div>

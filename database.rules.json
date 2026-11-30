@@ -4,8 +4,8 @@
       ".read": "auth != null",
       "$busId": {
         ".read": "auth != null",
-        ".write": "auth != null",
-        ".validate": "newData.hasChildren(['lat', 'lng']) && newData.child('lat').isNumber() && newData.child('lng').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180"
+        ".write": "auth != null && newData.hasChildren(['busId', 'lat', 'lng', 'timestamp', 'activeBroadcaster']) && newData.child('lat').isNumber() && newData.child('lng').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180 && newData.child('timestamp').isNumber() && newData.child('activeBroadcaster').child('email').isString() && newData.child('activeBroadcaster').child('email').val() === auth.token.email",
+        ".validate": "newData.child('busId').isString()"
       }
     },
     "$other": {
@@ -14,4 +14,3 @@
     }
   }
 }
-

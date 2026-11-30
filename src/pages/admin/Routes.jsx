@@ -232,8 +232,8 @@ export function AdminRoutes() {
                         {stopsCount} {stopsCount === 1 ? 'Stop' : 'Stops'}
                       </span>
                       {route.assignedShiftIds?.length > 0 && (
-                        <div className="flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5 text-gray-400" />
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Clock className="w-3.5 h-3.5 text-gray-400 shrink-0" />
                           <span>Shifts: </span>
                           {route.assignedShiftIds.map(sId => (
                             <span key={sId} className="bg-gray-100 text-gray-700 px-1.5 py-0.2 rounded text-[11px] font-medium">
@@ -313,7 +313,7 @@ export function AdminRoutes() {
         title={editingRoute ? `Edit Route — ${editingRoute.name}` : 'Create Campus Route'}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Input
               label="Route Code"
               placeholder="e.g. R1"
@@ -321,7 +321,7 @@ export function AdminRoutes() {
               onChange={(e) => setFormData({ ...formData, code: e.target.value })}
               required
             />
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <Input
                 label="Route Name"
                 placeholder="e.g. Route 1 - Annapurna / Rajendra Nagar"
@@ -332,8 +332,8 @@ export function AdminRoutes() {
             </div>
           </div>
 
-          <div className="flex items-center gap-4 py-2 border-y border-gray-100">
-            <label className="flex items-center gap-2 cursor-pointer select-none">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 py-2.5 border-y border-gray-100">
+            <label className="flex items-center gap-2 cursor-pointer select-none shrink-0">
               <input
                 type="checkbox"
                 className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
@@ -343,7 +343,7 @@ export function AdminRoutes() {
               <span className="text-xs font-medium text-gray-900">Route is Active</span>
             </label>
 
-            <div className="text-xs text-gray-500 border-l border-gray-200 pl-4 flex items-center gap-2">
+            <div className="text-xs text-gray-500 sm:border-l sm:border-gray-200 sm:pl-4 flex flex-wrap items-center gap-2">
               <span className="font-medium text-gray-700">Shifts:</span>
               {shifts.map(shift => {
                 const isChecked = (formData.assignedShiftIds || []).includes(shift.id);
@@ -379,36 +379,18 @@ export function AdminRoutes() {
               </Button>
             </div>
 
-            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+            <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
               {formData.stops.map((stop, idx) => (
-                <div key={stop.id || idx} className="p-2.5 bg-gray-50 rounded-md border border-gray-200 space-y-2">
+                <div key={stop.id || idx} className="p-2.5 sm:p-3 bg-gray-50 rounded-lg border border-gray-200 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-gray-700 w-5">#{idx + 1}</span>
-                    <Input
-                      placeholder="Stop Name (e.g. Annapurna Mandir)"
-                      value={stop.name}
-                      onChange={(e) => handleUpdateStop(idx, 'name', e.target.value)}
-                      className="flex-1"
-                      required
-                    />
-                    <Input
-                      placeholder="Landmark"
-                      value={stop.landmark || ''}
-                      onChange={(e) => handleUpdateStop(idx, 'landmark', e.target.value)}
-                      className="w-1/3"
-                    />
-                    <Input
-                      placeholder="Pickup Time"
-                      value={stop.pickupTime || ''}
-                      onChange={(e) => handleUpdateStop(idx, 'pickupTime', e.target.value)}
-                      className="w-24"
-                    />
+                    <span className="text-xs font-bold text-gray-700">Stop #{idx + 1}</span>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         disabled={idx === 0}
                         onClick={() => handleMoveStop(idx, -1)}
-                        className="p-1 text-gray-400 hover:text-gray-700 disabled:opacity-30"
+                        className="p-1 text-gray-400 hover:text-gray-700 disabled:opacity-30 cursor-pointer"
+                        aria-label="Move stop up"
                       >
                         <ArrowUp className="w-3.5 h-3.5" />
                       </button>
@@ -416,18 +398,41 @@ export function AdminRoutes() {
                         type="button"
                         disabled={idx === formData.stops.length - 1}
                         onClick={() => handleMoveStop(idx, 1)}
-                        className="p-1 text-gray-400 hover:text-gray-700 disabled:opacity-30"
+                        className="p-1 text-gray-400 hover:text-gray-700 disabled:opacity-30 cursor-pointer"
+                        aria-label="Move stop down"
                       >
                         <ArrowDown className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => handleRemoveStop(idx)}
-                        className="p-1 text-gray-400 hover:text-red-600"
+                        className="p-1 text-gray-400 hover:text-red-600 cursor-pointer"
+                        aria-label="Remove stop"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <Input
+                      placeholder="Stop Name (e.g. Annapurna Mandir)"
+                      value={stop.name}
+                      onChange={(e) => handleUpdateStop(idx, 'name', e.target.value)}
+                      className="sm:col-span-5"
+                      required
+                    />
+                    <Input
+                      placeholder="Landmark"
+                      value={stop.landmark || ''}
+                      onChange={(e) => handleUpdateStop(idx, 'landmark', e.target.value)}
+                      className="sm:col-span-4"
+                    />
+                    <Input
+                      placeholder="Time"
+                      value={stop.pickupTime || ''}
+                      onChange={(e) => handleUpdateStop(idx, 'pickupTime', e.target.value)}
+                      className="sm:col-span-3"
+                    />
                   </div>
                 </div>
               ))}

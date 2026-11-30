@@ -2,8 +2,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Camera, Loader2, AlertCircle, Zap, ZapOff, SwitchCamera } from 'lucide-react';
 import jsQR from 'jsqr';
-import { db, collection, query, where, getDocs, doc, getDoc } from '../../config/firebase';
+import { db, collection, query, where, getDocs, doc, getDoc, getActiveTenantKey, tenantCollection, tenantDoc } from '../../config/firebase';
 import { incrementBusHeadcount, logBoarding } from '../../services/transit';
+import { verifyTotp } from '../../utils/crypto';
 
 /**
  * ValidateBusPassScanner
@@ -150,30 +151,44 @@ export function ValidateBusPassScanner({
 
     try {
       let lookupKey = clean;
+      let tokenPayload = null;
       try {
         const parsed = JSON.parse(clean);
+        tokenPayload = parsed;
         lookupKey = parsed.email || parsed.studentId || parsed.id || parsed.rollNumber || clean;
       } catch (_) {}
 
-      let studentData = null;
-      const usersCol = collection(db, 'users');
+      const activeTenant = getActiveTenantKey();
+      const tokenTenant = String(tokenPayload?.tenantId || '').toLowerCase().trim();
+      if (tokenTenant && tokenTenant !== activeTenant) {
+        setScanResult({
+          valid: false,
+          status: 'WRONG CAMPUS',
+          student: null,
+          message: `Pass belongs to "${tokenTenant.toUpperCase()}" workspace, not "${activeTenant.toUpperCase()}".`
+        });
+        return;
+      }
 
-      // 1. Direct lookup by email/doc ID in users or students
-      const directDoc = await getDoc(doc(db, 'users', lookupKey.toLowerCase()));
-      if (directDoc.exists()) {
-        studentData = { id: directDoc.id, ...directDoc.data() };
+      let studentData = null;
+      const studentsCol = tenantCollection('students');
+
+      // 1. Direct lookup in active tenant students or users collection
+      const studentDoc = await getDoc(tenantDoc('students', lookupKey.toLowerCase()));
+      if (studentDoc.exists()) {
+        studentData = { id: studentDoc.id, ...studentDoc.data() };
       } else {
-        const studentDoc = await getDoc(doc(db, 'students', lookupKey.toLowerCase()));
-        if (studentDoc.exists()) {
-          studentData = { id: studentDoc.id, ...studentDoc.data() };
+        const directDoc = await getDoc(doc(db, 'users', lookupKey.toLowerCase()));
+        if (directDoc.exists() && String(directDoc.data()?.tenantId || 'default').toLowerCase() === activeTenant) {
+          studentData = { id: directDoc.id, ...directDoc.data() };
         } else {
-          // 2. Fallback query by rollNumber or passId
-          const qRoll = query(usersCol, where('rollNumber', '==', lookupKey));
+          // 2. Fallback query by collegeId or enrollment within tenant
+          const qRoll = query(studentsCol, where('collegeId', '==', lookupKey));
           const rollSnap = await getDocs(qRoll);
           if (!rollSnap.empty) {
             studentData = { id: rollSnap.docs[0].id, ...rollSnap.docs[0].data() };
           } else {
-            const qPass = query(usersCol, where('passId', '==', lookupKey));
+            const qPass = query(studentsCol, where('enrollment', '==', lookupKey));
             const passSnap = await getDocs(qPass);
             if (!passSnap.empty) {
               studentData = { id: passSnap.docs[0].id, ...passSnap.docs[0].data() };
@@ -192,11 +207,35 @@ export function ValidateBusPassScanner({
         return;
       }
 
+      if (tokenPayload) {
+        if (!tokenPayload.totp || !studentData.qrSecret) {
+          setScanResult({
+            valid: false,
+            status: 'INVALID QR PASS',
+            student: studentData,
+            message: 'Dynamic cryptographic TOTP QR token is required.'
+          });
+          return;
+        }
+        const totpValid = await verifyTotp(tokenPayload.totp, studentData.qrSecret);
+        if (!totpValid) {
+          setScanResult({
+            valid: false,
+            status: 'EXPIRED OR FORGED QR',
+            student: studentData,
+            message: 'Cryptographic pass signature expired or is invalid. Ask student to refresh pass.'
+          });
+          return;
+        }
+      }
+
       // Check pass status / expiry
+      const expiryRaw = studentData.passValidity || studentData.validUntil;
       const isExpired =
         studentData.passStatus === 'Expired' ||
         studentData.status === 'Suspended' ||
-        (studentData.validUntil && new Date(studentData.validUntil) < new Date());
+        studentData.status === 'Revoked' ||
+        (expiryRaw && new Date(expiryRaw) < new Date());
 
       if (isExpired) {
         setScanResult({

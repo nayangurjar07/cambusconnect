@@ -1,21 +1,21 @@
 // src/services/transit.js
-import { 
+import {
   auth,
-  db, 
-  collection, 
-  doc, 
-  getDocs, 
-  getDoc, 
+  getDocs,
+  getDoc,
   setDoc,
-  addDoc, 
-  updateDoc, 
-  deleteDoc, 
-  onSnapshot, 
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
   query,
   where,
   serverTimestamp,
   runTransaction,
-  getCountFromServer
+  getCountFromServer,
+  getActiveTenantKey,
+  tenantCollection,
+  tenantDoc
 } from '../config/firebase';
 
 // ==========================================
@@ -40,7 +40,7 @@ function calculateDisplacementMeters(lat1, lng1, lat2, lng2) {
 // ==========================================
 
 export function subscribeToBuses(onUpdate, onError) {
-  const busesCol = collection(db, 'buses');
+  const busesCol = tenantCollection('buses');
   return onSnapshot(busesCol, (snapshot) => {
     const buses = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
     onUpdate(buses);
@@ -52,7 +52,7 @@ export function subscribeToBuses(onUpdate, onError) {
 
 export function subscribeToBus(busId, onUpdate, onError) {
   if (!busId) return () => {};
-  const busDocRef = doc(db, 'buses', busId);
+  const busDocRef = tenantDoc('buses', busId);
   return onSnapshot(busDocRef, (snapshot) => {
     if (snapshot.exists()) {
       onUpdate({ id: snapshot.id, ...snapshot.data() });
@@ -70,27 +70,28 @@ const BUS_CACHE_TTL_MS = 60 * 1000;
 
 export async function getBus(busId) {
   if (!busId) return null;
-  
-  if (busCache.has(busId)) {
-    const { data, timestamp } = busCache.get(busId);
+  const cacheKey = `${getActiveTenantKey()}_${busId}`;
+
+  if (busCache.has(cacheKey)) {
+    const { data, timestamp } = busCache.get(cacheKey);
     if (Date.now() - timestamp < BUS_CACHE_TTL_MS) {
       return data;
     } else {
-      busCache.delete(busId);
+      busCache.delete(cacheKey);
     }
   }
 
-  const busDoc = await getDoc(doc(db, 'buses', busId));
+  const busDoc = await getDoc(tenantDoc('buses', busId));
   if (busDoc.exists()) {
     const data = { id: busDoc.id, ...busDoc.data() };
-    busCache.set(busId, { data, timestamp: Date.now() });
+    busCache.set(cacheKey, { data, timestamp: Date.now() });
     return data;
   }
   return null;
 }
 
 async function validateBusConstraints(data, currentBusId = null) {
-  const snapshot = await getDocs(collection(db, 'buses'));
+  const snapshot = await getDocs(tenantCollection('buses'));
   const buses = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
 
   for (const bus of buses) {
@@ -108,7 +109,8 @@ async function validateBusConstraints(data, currentBusId = null) {
 
 export async function createBus(data) {
   await validateBusConstraints(data);
-  const busesCol = collection(db, 'buses');
+  const tenantId = getActiveTenantKey();
+  const busesCol = tenantCollection('buses', tenantId);
   const docRef = await addDoc(busesCol, {
     number: data.number,
     registrationNumber: data.registrationNumber || '',
@@ -117,10 +119,14 @@ export async function createBus(data) {
     capacity: Number(data.capacity) || 45,
     driver: data.driver || '',
     phone: data.phone || '',
+    driverEmail: data.driverEmail || data.primaryDriver?.email || '',
+    driverEmails: Array.isArray(data.driverEmails) ? data.driverEmails : [],
     primaryDriver: data.primaryDriver || null,
     secondaryDriver: data.secondaryDriver || null,
     conductor: data.conductor || '',
     conductorPhone: data.conductorPhone || '',
+    conductorEmail: data.conductorEmail || data.primaryConductor?.email || '',
+    conductorEmails: Array.isArray(data.conductorEmails) ? data.conductorEmails : [],
     primaryConductor: data.primaryConductor || null,
     secondaryConductor: data.secondaryConductor || null,
     status: data.status || 'On Time',
@@ -134,6 +140,7 @@ export async function createBus(data) {
     location: data.location || null,
     speed: data.speed || 0,
     eta: data.eta || '15 min',
+    tenantId,
     lastUpdate: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     createdAt: serverTimestamp()
   });
@@ -142,8 +149,21 @@ export async function createBus(data) {
 
 export async function updateBus(busId, data) {
   await validateBusConstraints(data, busId);
-  const busRef = doc(db, 'buses', busId);
-  const updatePayload = { ...data, updatedAt: serverTimestamp() };
+  const tenantId = getActiveTenantKey();
+  const busRef = tenantDoc('buses', busId, tenantId);
+  const allowedKeys = [
+    'number', 'registrationNumber', 'route', 'routeId', 'capacity',
+    'status', 'headcount', 'driver', 'driverName', 'driverEmail', 'driverEmails', 'phone',
+    'primaryDriver', 'secondaryDriver', 'conductor', 'conductorName', 'conductorEmail',
+    'conductorEmails', 'conductorPhone', 'primaryConductor', 'secondaryConductor',
+    'trackerId', 'tracking', 'eta'
+  ];
+  const updatePayload = { tenantId, updatedAt: serverTimestamp() };
+  for (const key of allowedKeys) {
+    if (key in data && data[key] !== undefined) {
+      updatePayload[key] = data[key];
+    }
+  }
   if ('capacity' in data) {
     updatePayload.capacity = Number(data.capacity) || 45;
   }
@@ -151,22 +171,23 @@ export async function updateBus(busId, data) {
     updatePayload.headcount = Math.max(0, Number(data.headcount) || 0);
   }
   await updateDoc(busRef, updatePayload);
-  busCache.delete(busId);
+  busCache.delete(`${tenantId}_${busId}`);
 }
 
 export async function updateBusStatus(busId, status) {
-  const busRef = doc(db, 'buses', busId);
+  const tenantId = getActiveTenantKey();
+  const busRef = tenantDoc('buses', busId, tenantId);
   const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   await updateDoc(busRef, {
     status,
     lastUpdate: nowTime,
     updatedAt: serverTimestamp()
   });
-  busCache.delete(busId);
+  busCache.delete(`${tenantId}_${busId}`);
 }
 
 export async function updateBusHeadcount(busId, newHeadcount, maxCapacity = null) {
-  const busRef = doc(db, 'buses', busId);
+  const busRef = tenantDoc('buses', busId);
   let effectiveCapacity = maxCapacity;
 
   if (effectiveCapacity === null || effectiveCapacity === undefined) {
@@ -187,7 +208,7 @@ export async function updateBusHeadcount(busId, newHeadcount, maxCapacity = null
 }
 
 export async function incrementBusHeadcount(busId, delta, maxCapacity = null) {
-  const busRef = doc(db, 'buses', busId);
+  const busRef = tenantDoc('buses', busId);
   
   return await runTransaction(db, async (transaction) => {
     const snap = await transaction.get(busRef);
@@ -212,7 +233,7 @@ export async function incrementBusHeadcount(busId, delta, maxCapacity = null) {
 }
 
 export async function updateBusLocation(busId, lat, lng, speed = 25) {
-  const busRef = doc(db, 'buses', busId);
+  const busRef = tenantDoc('buses', busId);
   await updateDoc(busRef, {
     'location.lat': lat,
     'location.lng': lng,
@@ -233,12 +254,16 @@ export async function pollCachedBusLocation(busId, watch = true) {
     const currentUser = auth?.currentUser;
     if (!currentUser) return null;
     const token = await currentUser.getIdToken();
-    const res = await fetch(`/api/bus-location?busId=${encodeURIComponent(busId)}&watch=${watch ? 'true' : 'false'}`, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${token}`
+    const tenantKey = getActiveTenantKey();
+    const res = await fetch(
+      `/api/bus-location?busId=${encodeURIComponent(busId)}&watch=${watch ? 'true' : 'false'}&tenant=${encodeURIComponent(tenantKey)}`,
+      {
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
       }
-    });
+    );
     if (!res.ok) return null;
     return await res.json();
   } catch (err) {
@@ -269,7 +294,8 @@ export async function updateBusLiveLocation({
 }) {
   if (!busId || lat == null || lng == null) return { success: false, reason: 'Invalid parameters' };
 
-  const busRef = doc(db, 'buses', busId);
+  const tenantId = getActiveTenantKey();
+  const busRef = tenantDoc('buses', busId, tenantId);
   const userEmail = user?.email?.toLowerCase().trim() || 'anonymous';
   const role = user?.role || 'driver';
   const roleTier = user?.roleTier || 'primary';
@@ -315,6 +341,7 @@ export async function updateBusLiveLocation({
           role,
           roleTier,
           userName: user?.name || (role === 'conductor' ? 'Conductor' : 'Driver'),
+          tenantId,
           streamSource,
           action: 'broadcast'
         })
@@ -449,6 +476,7 @@ export async function updateBusLiveLocation({
  */
 export async function releaseBusLiveStream(busId, userEmail) {
   if (!busId) return;
+  const tenantId = getActiveTenantKey();
   driverFirestoreSyncState.delete(busId);
   try {
     const currentUser = auth?.currentUser;
@@ -460,11 +488,11 @@ export async function releaseBusLiveStream(busId, userEmail) {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ busId, action: 'stop' })
+        body: JSON.stringify({ busId, tenantId, action: 'stop' })
       }).catch(() => {});
     }
 
-    const busRef = doc(db, 'buses', busId);
+    const busRef = tenantDoc('buses', busId, tenantId);
     const busSnap = await getDoc(busRef);
     if (busSnap.exists()) {
       const data = busSnap.data();
@@ -642,9 +670,10 @@ export function getBusByNumber(buses = [], busNumberQuery = '') {
 }
 
 export async function deleteBus(busId) {
-  const busRef = doc(db, 'buses', busId);
+  const tenantId = getActiveTenantKey();
+  const busRef = tenantDoc('buses', busId, tenantId);
   await deleteDoc(busRef);
-  busCache.delete(busId);
+  busCache.delete(`${tenantId}_${busId}`);
 }
 
 // ==========================================
@@ -654,7 +683,7 @@ export async function deleteBus(busId) {
 export const DEFAULT_ROUTES = [];
 
 export function subscribeToRoutes(onUpdate, onError) {
-  const q = query(collection(db, 'routes'));
+  const q = query(tenantCollection('routes'));
   return onSnapshot(q, (snapshot) => {
     if (snapshot.empty) {
       onUpdate(DEFAULT_ROUTES);
@@ -674,7 +703,7 @@ export function subscribeToRoutes(onUpdate, onError) {
 }
 
 async function validateRouteConstraints(routeData, currentRouteId = null) {
-  const snapshot = await getDocs(collection(db, 'routes'));
+  const snapshot = await getDocs(tenantCollection('routes'));
   const routes = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
 
   for (const route of routes) {
@@ -692,13 +721,15 @@ async function validateRouteConstraints(routeData, currentRouteId = null) {
 
 export async function createRoute(routeData) {
   await validateRouteConstraints(routeData);
-  const collectionRef = collection(db, 'routes');
+  const tenantId = getActiveTenantKey();
+  const collectionRef = tenantCollection('routes', tenantId);
   const payload = {
     code: routeData.code || 'R',
     name: routeData.name || 'New Route',
     active: routeData.active !== false,
     assignedShiftIds: routeData.assignedShiftIds || ['shift_1'],
     stops: Array.isArray(routeData.stops) ? routeData.stops : [],
+    tenantId,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   };
@@ -708,26 +739,34 @@ export async function createRoute(routeData) {
 
 export async function updateRoute(routeId, routeData) {
   await validateRouteConstraints(routeData, routeId);
-  const docRef = doc(db, 'routes', routeId);
+  const tenantId = getActiveTenantKey();
+  const docRef = tenantDoc('routes', routeId, tenantId);
+  const allowedKeys = ['code', 'name', 'active', 'assignedShiftIds', 'stops'];
   const payload = {
-    ...routeData,
+    tenantId,
     updatedAt: serverTimestamp()
   };
+  for (const key of allowedKeys) {
+    if (key in routeData && routeData[key] !== undefined) {
+      payload[key] = routeData[key];
+    }
+  }
   await setDoc(docRef, payload, { merge: true });
 }
 
 export async function deleteRoute(routeId) {
-  const docRef = doc(db, 'routes', routeId);
+  const docRef = tenantDoc('routes', routeId);
   await deleteDoc(docRef);
 }
 
 export async function seedDefaultRoutesIfEmpty() {
-  const snapshot = await getDocs(collection(db, 'routes'));
+  const snapshot = await getDocs(tenantCollection('routes'));
   if (snapshot.empty) {
     for (const r of DEFAULT_ROUTES) {
-      const docRef = doc(db, 'routes', r.id);
+      const docRef = tenantDoc('routes', r.id);
       await setDoc(docRef, {
         ...r,
+        tenantId: getActiveTenantKey(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
@@ -740,6 +779,7 @@ export async function seedDefaultRoutesIfEmpty() {
 // ==========================================
 
 export async function logBoarding(data = {}) {
+  const tenantId = getActiveTenantKey();
   const studentId = String(
     data.studentId ||
     data.enrollmentId ||
@@ -751,6 +791,7 @@ export async function logBoarding(data = {}) {
     'unknown'
   );
   const studentName = String(data.studentName || data.name || data.studentEmail || data.email || 'Student');
+  const studentEmail = String(data.studentEmail || data.email || '').toLowerCase().trim();
   const busId = String(data.busId || '');
   const busNumber = String(data.busNumber || '');
   const routeName = String(data.routeName || data.route || '');
@@ -758,23 +799,27 @@ export async function logBoarding(data = {}) {
   const payload = {
     studentId,
     studentName,
+    studentEmail,
     busId,
     busNumber,
     routeName,
+    tenantId,
     timestamp: serverTimestamp()
   };
 
-  const col = collection(db, 'trips');
+  const col = tenantCollection('trips', tenantId);
   const docRef = await addDoc(col, payload);
 
   try {
-    const dailyCol = collection(db, 'daily_boardings');
+    const dailyCol = tenantCollection('daily_boardings', tenantId);
     await addDoc(dailyCol, {
       studentId,
       studentName,
+      studentEmail,
       busId,
       busNumber,
       routeName,
+      tenantId,
       date: new Date().toISOString().split('T')[0],
       timestamp: serverTimestamp()
     });
@@ -787,7 +832,7 @@ export async function logBoarding(data = {}) {
 
 export async function getStudentTripsCount(studentId) {
   if (!studentId) return 0;
-  const col = collection(db, 'trips');
+  const col = tenantCollection('trips');
   const startOfMonth = new Date();
   startOfMonth.setDate(1);
   startOfMonth.setHours(0, 0, 0, 0);

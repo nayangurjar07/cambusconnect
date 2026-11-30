@@ -116,7 +116,7 @@ export function DriverSchedule() {
   const roleLabel = getStaffRoleLabel(user?.role || 'driver', user?.roleTier || 'primary');
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-5 space-y-5 font-sans text-slate-900">
+    <div className="max-w-4xl mx-auto space-y-4 sm:space-y-5 font-sans text-slate-900">
       {/* Page Header */}
       <PageHeader
         title="Shift Roster & Route Schedule"
@@ -140,28 +140,28 @@ export function DriverSchedule() {
       {/* Vehicle & Dedicated Route Overview */}
       <Card>
         <CardBody className="p-4 sm:p-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100 shrink-0">
-                <Bus className="w-6 h-6 text-blue-600" />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100 shrink-0">
+                <Bus className="w-5 h-5 sm:w-6 sm:h-6 text-blue-600" />
               </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-bold text-slate-900">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate">
                     Bus #{assignedBus?.number || '—'}
                   </h2>
-                  <Badge variant={assignedRoute ? 'primary' : 'warning'}>
+                  <Badge variant={assignedRoute ? 'primary' : 'warning'} className="max-w-full truncate">
                     {assignedRoute ? assignedRoute.name : assignedBus?.route || 'No Route Assigned'}
                   </Badge>
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
                   Vehicle Capacity: <strong className="text-slate-800">{assignedBus?.capacity || 45}</strong> · Headcount: <strong className="text-slate-800">{assignedBus?.headcount || 0}</strong>
                 </p>
               </div>
             </div>
 
             {hasStops && (
-              <div className="text-right">
+              <div className="sm:text-right shrink-0 pl-14 sm:pl-0">
                 <span className="text-xs text-slate-400 block font-medium">Progress</span>
                 <span className="text-sm font-bold text-blue-600 tabular-nums">
                   {Object.values(completedStops).filter(Boolean).length} / {stops.length} Stops Logged
@@ -191,14 +191,14 @@ export function DriverSchedule() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {displayedShifts.map((shift) => (
               <Card key={shift.id} className="hover:border-blue-200 transition-colors">
-                <CardBody className="p-4 flex items-center justify-between">
-                  <div>
+                <CardBody className="p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
                     <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">
                       Shift Window
                     </span>
-                    <p className="font-bold text-sm text-slate-900 mt-0.5">{shift.name}</p>
+                    <p className="font-bold text-sm text-slate-900 mt-0.5 truncate">{shift.name}</p>
                   </div>
-                  <Badge variant="primary" className="tabular-nums font-semibold">
+                  <Badge variant="primary" className="tabular-nums font-semibold shrink-0">
                     {shift.startTime} – {shift.endTime}
                   </Badge>
                 </CardBody>
@@ -254,15 +254,15 @@ export function DriverSchedule() {
                   <div
                     key={idx}
                     onClick={() => toggleStop(idx)}
-                    className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
+                    className={`p-3 sm:p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
                       isDone
                         ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950 shadow-2xs'
                         : 'bg-white hover:bg-slate-50 border-slate-200'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
                       <span
-                        className={`w-7 h-7 rounded-xl text-xs flex items-center justify-center font-bold transition-colors ${
+                        className={`w-7 h-7 rounded-xl text-xs flex items-center justify-center font-bold shrink-0 transition-colors ${
                           isDone
                             ? 'bg-emerald-600 text-white'
                             : 'bg-blue-50 text-blue-700 border border-blue-200'
@@ -270,19 +270,19 @@ export function DriverSchedule() {
                       >
                         {isDone ? '✓' : idx + 1}
                       </span>
-                      <div>
-                        <p className={`text-sm font-bold ${isDone ? 'line-through text-slate-500' : 'text-slate-900'}`}>
+                      <div className="min-w-0 flex-1">
+                        <p className={`text-sm font-bold truncate ${isDone ? 'line-through text-slate-500' : 'text-slate-900'}`}>
                           {stopName}
                         </p>
                         {typeof stop === 'object' && (stop.lat || stop.landmark) && (
-                          <p className="text-[11px] text-slate-400 mt-0.5">
+                          <p className="text-[11px] text-slate-400 mt-0.5 truncate">
                             {stop.landmark || `${stop.lat}, ${stop.lng}`}
                           </p>
                         )}
                       </div>
                     </div>
 
-                    <div className="text-right">
+                    <div className="text-right shrink-0">
                       {stopTime ? (
                         <span className="text-xs font-semibold text-slate-600 tabular-nums">
                           {stopTime}

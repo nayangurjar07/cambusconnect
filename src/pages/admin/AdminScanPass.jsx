@@ -8,8 +8,8 @@ import { Html5Qrcode } from 'html5-qrcode';
 import { subscribeToBuses, updateBusHeadcount, incrementBusHeadcount } from '../../services/transit';
 import { getStudentProfile } from '../../services/students';
 import { logBoarding } from '../../services/transit';
-import { verifyTotp } from '../../utils/crypto';
-import { db, collection, doc, getDoc, getDocs, onSnapshot, setDoc, deleteDoc, writeBatch, serverTimestamp } from '../../config/firebase';
+import { verifyTotp, syncServerClockOffset } from '../../utils/crypto';
+import { db, collection, doc, getDoc, getDocs, onSnapshot, setDoc, deleteDoc, writeBatch, serverTimestamp, tenantCollection, tenantDoc, getActiveTenantKey } from '../../config/firebase';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { Card, CardHeader, CardTitle, CardBody } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -98,7 +98,11 @@ export function AdminScanPass() {
     } catch (e) { /* muted */ }
   };
 
-  // 1. Subscribe to fleet buses
+  // 1. Sync clock for TOTP and subscribe to fleet buses
+  useEffect(() => {
+    syncServerClockOffset();
+  }, []);
+
   useEffect(() => {
     const unsub = subscribeToBuses((list) => {
       setBuses(list);
@@ -118,7 +122,7 @@ export function AdminScanPass() {
   useEffect(() => {
     if (!selectedBusId) return;
     const dateStr = new Date().toISOString().split('T')[0];
-    const boardingsCol = collection(db, `buses/${selectedBusId}/boardings`);
+    const boardingsCol = tenantCollection(`buses/${selectedBusId}/boardings`);
 
     const unsub = onSnapshot(boardingsCol, (snap) => {
       const list = [];
@@ -270,7 +274,7 @@ export function AdminScanPass() {
 
       // 3. Batch-delete ALL boarding sub-documents for this bus (today's run)
       try {
-        const boardingsColRef = collection(db, `buses/${selectedBus.id}/boardings`);
+        const boardingsColRef = tenantCollection(`buses/${selectedBus.id}/boardings`);
         const snap = await getDocs(boardingsColRef);
         if (!snap.empty) {
           const batch = writeBatch(db);
@@ -369,19 +373,16 @@ export function AdminScanPass() {
         } catch (e) { /* not valid JSON */ }
       }
 
-      // Campus validation (case-insensitive & alias-aware)
-      const activeTenant = (tenantKey || 'iist').toLowerCase();
+      // Strict campus tenant validation
+      const activeTenant = (tenantKey || getActiveTenantKey() || 'default').toLowerCase();
       const tokenTenant = (tokenPayload?.tenantId || '').toLowerCase();
-      const isCrossCampus = tokenTenant && 
-        tokenTenant !== activeTenant && 
-        tokenTenant !== 'default' &&
-        !(activeTenant === 'iist' && (tokenTenant === 'indoreinstitute' || tokenTenant.includes('indore')));
+      const isCrossCampus = Boolean(tokenTenant && tokenTenant !== activeTenant);
 
       if (isCrossCampus) {
         playTone('error');
         setVerificationResult({ 
           status: 'rejected', 
-          reason: `Designated campus is "${tokenPayload.tenantId.toUpperCase()}". This console operates on "${(tenantKey || 'iist').toUpperCase()}".`,
+          reason: `Designated campus is "${tokenPayload.tenantId.toUpperCase()}". This console operates on "${activeTenant.toUpperCase()}".`,
           recommendation: 'Passenger pass is not valid for this campus.'
         });
         showError(`Cross-campus pass rejected (${tokenPayload.tenantId})`);
@@ -460,7 +461,7 @@ export function AdminScanPass() {
       const dateStr = new Date().toISOString().split('T')[0];
       const shiftId = 'shift_1';
       const antiPassbackDocId = `${dateStr}_${shiftId}_${cleanStudentKey}`;
-      const antiPassbackRef = doc(db, 'boarding_logs', antiPassbackDocId);
+      const antiPassbackRef = tenantDoc('boarding_logs', antiPassbackDocId);
 
       if (sameBusScanLock && !lateOverride) {
         const lockoutMs = (Number(lockoutMinutes) || 240) * 60 * 1000;
@@ -577,7 +578,7 @@ export function AdminScanPass() {
 
         // 3. Bus specific boarding entry
         const logId = `${cleanStudentKey}_${dateStr}_${Date.now()}`;
-        const logRef = doc(db, `buses/${selectedBus.id}/boardings`, logId);
+        const logRef = tenantDoc(`buses/${selectedBus.id}/boardings`, logId);
 
         await setDoc(logRef, {
           studentId: sId,
@@ -630,7 +631,7 @@ export function AdminScanPass() {
     if (!logToRemove) return;
     setIsRemovingLog(true);
     try {
-      const bRef = doc(db, `buses/${selectedBusId}/boardings`, logToRemove.id);
+      const bRef = tenantDoc(`buses/${selectedBusId}/boardings`, logToRemove.id);
       await deleteDoc(bRef);
       if (fastMode) await handleHeadcountChange(-1);
       delete localScanLogs.current[logToRemove.studentId];
@@ -715,7 +716,7 @@ export function AdminScanPass() {
       />
 
       {/* ─── Top Card: Active Vehicle Run & Occupancy Monitor ─── */}
-      <Card className="p-5 backdrop-blur-xl bg-white/80 border-white/60 shadow-[0_8px_30px_rgb(0,0,0,0.04)] ring-1 ring-gray-900/5 transition-all">
+      <Card className="p-3.5 sm:p-5 backdrop-blur-xl bg-white/80 border-white/60 shadow-[0_8px_30px_rgb(0,0,0,0.04)] ring-1 ring-gray-900/5 transition-all">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
           {/* Vehicle Selector & Run Metadata */}
           <div className="lg:col-span-6 space-y-2">
@@ -988,7 +989,7 @@ export function AdminScanPass() {
                     value={manualInput}
                     onChange={(e) => setManualInput(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && executeVerify(manualInput)}
-                    className="flex-1 px-3 py-2 border border-gray-200 rounded-lg text-sm sm:text-xs font-medium text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-colors bg-white"
+                    className="flex-1 min-w-0 px-3 py-2 border border-gray-200 rounded-lg text-base sm:text-xs font-medium text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-colors bg-white"
                   />
                   <Button
                     variant="primary"
@@ -1054,7 +1055,7 @@ export function AdminScanPass() {
                     onChange={(e) => setTempLockout(e.target.value)}
                     min="1"
                     max="1440"
-                    className="flex-1 px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-medium text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                    className="flex-1 min-w-0 px-3 py-1.5 border border-gray-200 rounded-lg text-base sm:text-xs font-medium text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
                   />
                   <Button
                     variant="outline"
@@ -1112,53 +1113,86 @@ export function AdminScanPass() {
         </CardHeader>
         <CardBody className="p-0">
           {boardingLog.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-gray-50 text-gray-500 border-b border-gray-100 font-medium">
-                  <tr>
-                    <th className="px-4 py-3">Time</th>
-                    <th className="px-4 py-3">Passenger Name</th>
-                    <th className="px-4 py-3">Enrollment / ID</th>
-                    <th className="px-4 py-3">Route</th>
-                    <th className="px-4 py-3">Method</th>
-                    <th className="px-4 py-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100 text-gray-700">
-                  {boardingLog.map((log) => (
-                    <tr key={log.id} className="hover:bg-gray-50/80 transition-colors">
-                      <td className="px-4 py-3 font-medium text-gray-900 whitespace-nowrap">
-                        {log.time ? log.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
-                      </td>
-                      <td className="px-4 py-3 font-medium text-gray-900">
-                        {log.studentName || 'Student'}
-                      </td>
-                      <td className="px-4 py-3 text-gray-500 tabular-nums text-[11px]">
-                        {log.studentId}
-                      </td>
-                      <td className="px-4 py-3 text-gray-600">
-                        {log.routeName || selectedBus?.route || 'Campus Route'}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-gray-100 text-gray-700">
+            <>
+              {/* Mobile Card View (Recent Boardings) */}
+              <div className="md:hidden divide-y divide-gray-100">
+                {boardingLog.map((log) => (
+                  <div key={log.id} className="p-3.5 flex items-start justify-between gap-2.5 text-xs">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-gray-900 truncate">{log.studentName || 'Student'}</span>
+                        <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-700 shrink-0">
                           {log.method || 'Scanner'}
                         </span>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveLog(log)}
-                          className="text-gray-400 hover:text-rose-600 p-1 rounded transition-colors cursor-pointer"
-                          title="Remove entry"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
+                      </div>
+                      <div className="text-[11px] text-gray-500 tabular-nums truncate">
+                        {log.studentId} · {log.routeName || selectedBus?.route || 'Campus Route'}
+                      </div>
+                      <div className="text-[11px] text-gray-400">
+                        {log.time ? log.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveLog(log)}
+                      className="text-gray-400 hover:text-rose-600 p-1.5 rounded transition-colors cursor-pointer shrink-0"
+                      title="Remove entry"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table View (Recent Boardings) */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-gray-50 text-gray-500 border-b border-gray-100 font-medium">
+                    <tr>
+                      <th className="px-4 py-3">Time</th>
+                      <th className="px-4 py-3">Passenger Name</th>
+                      <th className="px-4 py-3">Enrollment / ID</th>
+                      <th className="px-4 py-3">Route</th>
+                      <th className="px-4 py-3">Method</th>
+                      <th className="px-4 py-3 text-right">Action</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 text-gray-700">
+                    {boardingLog.map((log) => (
+                      <tr key={log.id} className="hover:bg-gray-50/80 transition-colors">
+                        <td className="px-4 py-3 font-medium text-gray-900 whitespace-nowrap">
+                          {log.time ? log.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                        </td>
+                        <td className="px-4 py-3 font-medium text-gray-900">
+                          {log.studentName || 'Student'}
+                        </td>
+                        <td className="px-4 py-3 text-gray-500 tabular-nums text-[11px]">
+                          {log.studentId}
+                        </td>
+                        <td className="px-4 py-3 text-gray-600">
+                          {log.routeName || selectedBus?.route || 'Campus Route'}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-gray-100 text-gray-700">
+                            {log.method || 'Scanner'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveLog(log)}
+                            className="text-gray-400 hover:text-rose-600 p-1 rounded transition-colors cursor-pointer"
+                            title="Remove entry"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           ) : (
             <div className="p-8 text-center text-xs text-gray-400 space-y-1">
               <Clock className="w-8 h-8 text-gray-300 mx-auto mb-2 stroke-[1.5]" />

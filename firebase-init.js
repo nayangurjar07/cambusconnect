@@ -47,8 +47,7 @@ function resolveActiveTenant() {
     if (tenantConfigs[sub]) {
         return tenantConfigs[sub];
     }
-    // Fallback to iist if unknown subdomain
-    return tenantConfigs["iist"];
+    return tenantConfigs["default"];
 }
 
 let currentTenant = resolveActiveTenant();

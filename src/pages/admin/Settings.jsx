@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useTenant } from '../../contexts/TenantContext';
 import { useToast } from '../../contexts/ToastContext';
+import { saveTenantSettings, buildSubdomainUrls } from '../../services/tenants';
 import { Input } from '../../components/ui/Input';
 import { Button } from '../../components/ui/Button';
 import { Tabs } from '../../components/ui/Tabs';
@@ -20,20 +21,48 @@ export function AdminSettings() {
   const [activeTab, setActiveTab] = useState('general');
   const [saving, setSaving] = useState(false);
 
-  // Form State
-  const [instituteName, setInstituteName] = useState(tenant?.branding?.name || 'Indore Institute of Science & Technology');
-  const [shortName, setShortName] = useState(tenant?.branding?.shortName || 'IIST');
+  // Form State (loaded dynamically from active Firestore tenant configuration)
+  const [instituteName, setInstituteName] = useState(tenant?.branding?.name || '');
+  const [shortName, setShortName] = useState(tenant?.branding?.shortName || '');
   const [primaryColor, setPrimaryColor] = useState(tenant?.branding?.colors?.primary || '#2563eb');
-  const [telemetryInterval, setTelemetryInterval] = useState(() => localStorage.getItem('gps_interval') || '5');
-  const [lockoutMinutes, setLockoutMinutes] = useState(() => localStorage.getItem('default_lockout') || '240');
-  const [autoVerify, setAutoVerify] = useState(() => localStorage.getItem('auto_verify_boardings') !== 'false');
+  const [telemetryInterval, setTelemetryInterval] = useState(
+    () => String(tenant?.settings?.telemetryIntervalSec || localStorage.getItem('gps_interval') || '5')
+  );
+  const [lockoutMinutes, setLockoutMinutes] = useState(
+    () => String(tenant?.settings?.passLockoutMinutes || localStorage.getItem('default_lockout') || '240')
+  );
+  const [autoVerify, setAutoVerify] = useState(
+    () => tenant?.settings?.autoVerifyBoardings ?? localStorage.getItem('auto_verify_boardings') !== 'false'
+  );
+
+  useEffect(() => {
+    setInstituteName(tenant?.branding?.name || '');
+    setShortName(tenant?.branding?.shortName || '');
+    setPrimaryColor(tenant?.branding?.colors?.primary || '#2563eb');
+    if (tenant?.settings?.telemetryIntervalSec) setTelemetryInterval(String(tenant.settings.telemetryIntervalSec));
+    if (tenant?.settings?.passLockoutMinutes) setLockoutMinutes(String(tenant.settings.passLockoutMinutes));
+    if (typeof tenant?.settings?.autoVerifyBoardings === 'boolean') {
+      setAutoVerify(tenant.settings.autoVerifyBoardings);
+    }
+  }, [tenant]);
+
+  const activeSubdomainInfo = buildSubdomainUrls(tenantKey);
 
   const handleSaveGeneral = async (e) => {
     e.preventDefault();
     setSaving(true);
 
     try {
-      // 1. Update branding in context & storage
+      await saveTenantSettings(tenantKey, {
+        name: instituteName.trim(),
+        shortName: shortName.trim(),
+        primaryColor,
+        logoUrl: tenant?.branding?.logoUrl || '',
+        telemetryIntervalSec: telemetryInterval,
+        passLockoutMinutes: lockoutMinutes,
+        autoVerifyBoardings: autoVerify
+      });
+
       if (updateTenantBranding) {
         updateTenantBranding({
           name: instituteName.trim(),
@@ -45,13 +74,11 @@ export function AdminSettings() {
         });
       }
 
-      // 2. Persist tracking & policy settings
       localStorage.setItem('gps_interval', telemetryInterval);
       localStorage.setItem('default_lockout', lockoutMinutes);
       localStorage.setItem('auto_verify_boardings', String(autoVerify));
 
-      await new Promise(r => setTimeout(r, 400));
-      showSuccess("Settings updated and saved successfully!");
+      showSuccess("Campus settings saved to database!");
     } catch (err) {
       console.error("Save error:", err);
       showError("Failed to save settings: " + err.message);
@@ -89,16 +116,16 @@ export function AdminSettings() {
 
       {/* ─── TAB 1: General & Branding ─── */}
       {activeTab === 'general' && (
-        <form onSubmit={handleSaveGeneral} className="space-y-6">
-          <div className="bg-white rounded-3xl p-6 shadow-[0_4px_20px_rgba(0,0,0,0.04)] border border-slate-200/80 space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <Building2 className="w-5 h-5 text-blue-600" />
-                <h3 className="text-sm font-extrabold text-slate-800 uppercase tracking-widest">
+        <form onSubmit={handleSaveGeneral} className="space-y-5 sm:space-y-6">
+          <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-[0_4px_20px_rgba(0,0,0,0.04)] border border-slate-200/80 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <Building2 className="w-5 h-5 text-blue-600 shrink-0" />
+                <h3 className="text-xs sm:text-sm font-extrabold text-slate-800 uppercase tracking-wider sm:tracking-widest truncate">
                   Campus Institutional Branding
                 </h3>
               </div>
-              <Badge variant="primary" dot>
+              <Badge variant="primary" dot className="shrink-0">
                 Partition: {tenantKey?.toUpperCase()}
               </Badge>
             </div>
@@ -106,7 +133,7 @@ export function AdminSettings() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
                 label="Full Institute Name"
-                placeholder="e.g. Indore Institute of Science & Technology"
+                placeholder="Enter institution full name"
                 value={instituteName}
                 onChange={(e) => setInstituteName(e.target.value)}
                 required
@@ -114,7 +141,7 @@ export function AdminSettings() {
 
               <Input
                 label="Short Code / Acronym"
-                placeholder="e.g. IIST"
+                placeholder="Enter short code"
                 value={shortName}
                 onChange={(e) => setShortName(e.target.value)}
                 required
@@ -146,9 +173,9 @@ export function AdminSettings() {
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Active Domain Subdomain
                 </label>
-                <div className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 flex items-center justify-between">
-                  <span>{tenantKey}.cambusconnect.in</span>
-                  <Badge variant="success">Active</Badge>
+                <div className="px-3.5 sm:px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 flex items-center justify-between gap-2 min-w-0">
+                  <span className="truncate">{activeSubdomainInfo.displayHost}</span>
+                  <Badge variant="success" className="shrink-0">Active</Badge>
                 </div>
               </div>
             </div>
@@ -161,7 +188,7 @@ export function AdminSettings() {
               size="md"
               icon={Save}
               isLoading={saving}
-              className="rounded-2xl px-6 py-3 font-bold shadow-md shadow-blue-500/20"
+              className="w-full sm:w-auto rounded-2xl px-6 py-3 font-bold shadow-md shadow-blue-500/20"
             >
               Save Branding Changes
             </Button>
@@ -171,16 +198,16 @@ export function AdminSettings() {
 
       {/* ─── TAB 2: Fleet & Policy Parameters ─── */}
       {activeTab === 'fleet' && (
-        <form onSubmit={handleSaveGeneral} className="space-y-6">
-          <div className="bg-white rounded-3xl p-6 shadow-[0_4px_20px_rgba(0,0,0,0.04)] border border-slate-200/80 space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <Radio className="w-5 h-5 text-blue-600" />
-                <h3 className="text-sm font-extrabold text-slate-800 uppercase tracking-widest">
-                  Live Tracking & Fleet Telemetry
+        <form onSubmit={handleSaveGeneral} className="space-y-5 sm:space-y-6">
+          <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-[0_4px_20px_rgba(0,0,0,0.04)] border border-slate-200/80 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <Radio className="w-5 h-5 text-blue-600 shrink-0" />
+                <h3 className="text-xs sm:text-sm font-extrabold text-slate-800 uppercase tracking-wider sm:tracking-widest truncate">
+                  Live Tracking &amp; Fleet Telemetry
                 </h3>
               </div>
-              <span className="text-xs text-slate-400 font-semibold">Real-Time Settings</span>
+              <span className="text-xs text-slate-400 font-semibold shrink-0">Real-Time Settings</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -191,7 +218,7 @@ export function AdminSettings() {
                 <select
                   value={telemetryInterval}
                   onChange={(e) => setTelemetryInterval(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  className="w-full px-3.5 sm:px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-base sm:text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
                 >
                   <option value="3">Every 3 seconds (High Accuracy / Fleet Live)</option>
                   <option value="5">Every 5 seconds (Recommended Default)</option>
@@ -211,7 +238,7 @@ export function AdminSettings() {
                     onChange={(e) => setLockoutMinutes(e.target.value)}
                     min="1"
                     max="1440"
-                    className="w-full px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                    className="w-full min-w-0 px-3.5 sm:px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-base sm:text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
                   />
                   <span className="text-xs font-bold text-slate-500 shrink-0">minutes</span>
                 </div>
@@ -248,8 +275,8 @@ export function AdminSettings() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
-            <div>
+          <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
               <h4 className="text-xs font-bold text-slate-800">Clear Local Application Cache</h4>
               <p className="text-[11px] text-slate-400 mt-0.5">Resets cached routes, stops, and localized storage tokens without affecting cloud records.</p>
             </div>
@@ -259,7 +286,7 @@ export function AdminSettings() {
               size="sm"
               icon={RefreshCw}
               onClick={handleClearCache}
-              className="rounded-2xl"
+              className="rounded-2xl w-full sm:w-auto shrink-0"
             >
               Clear Cache
             </Button>
@@ -272,7 +299,7 @@ export function AdminSettings() {
               size="md"
               icon={Save}
               isLoading={saving}
-              className="rounded-2xl px-6 py-3 font-bold shadow-md shadow-blue-500/20"
+              className="w-full sm:w-auto rounded-2xl px-6 py-3 font-bold shadow-md shadow-blue-500/20"
             >
               Save Policy Parameters
             </Button>

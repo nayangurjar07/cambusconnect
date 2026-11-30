@@ -1,301 +1,468 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     // =========================================================================
-    // AUTHORIZATION HELPERS
+    // AUTHORIZATION & MULTI-TENANT HELPERS
     // =========================================================================
     function isAuthenticated() {
-      return request.auth != null && request.auth.uid != null;
+      return request.auth != null &&
+             request.auth.uid != null &&
+             request.auth.token != null &&
+             request.auth.token.email != null;
+    }
+
+    function callerEmail() {
+      return request.auth.token.email;
+    }
+
+    function callerEmailLower() {
+      return request.auth.token.email.lower();
     }
 
     function isOwnerOf(email) {
       return isAuthenticated() && (
-        request.auth.token.email == email || 
-        request.auth.token.email.lower() == email.lower()
+        callerEmail() == email ||
+        callerEmailLower() == email.lower()
       );
     }
 
     function userExists() {
-      return request.auth != null && 
-             request.auth.token != null &&
-             request.auth.token.email != null &&
-             (exists(/databases/$(database)/documents/users/$(request.auth.token.email)) ||
-              exists(/databases/$(database)/documents/users/$(request.auth.token.email.lower())) ||
-              exists(/databases/$(database)/documents/students/$(request.auth.token.email)) ||
-              exists(/databases/$(database)/documents/students/$(request.auth.token.email.lower())));
+      return isAuthenticated() &&
+             (exists(/databases/$(database)/documents/users/$(callerEmail())) ||
+              exists(/databases/$(database)/documents/users/$(callerEmailLower())) ||
+              exists(/databases/$(database)/documents/students/$(callerEmail())) ||
+              exists(/databases/$(database)/documents/students/$(callerEmailLower())));
     }
 
     function getUserData() {
-      let email = request.auth.token.email;
-      let emailLower = request.auth.token.email.lower();
-      return exists(/databases/$(database)/documents/users/$(email)) 
-        ? get(/databases/$(database)/documents/users/$(email)).data
-        : (exists(/databases/$(database)/documents/users/$(emailLower))
-          ? get(/databases/$(database)/documents/users/$(emailLower)).data
-          : (exists(/databases/$(database)/documents/students/$(email))
-            ? get(/databases/$(database)/documents/students/$(email)).data
-            : get(/databases/$(database)/documents/students/$(emailLower)).data));
+      return exists(/databases/$(database)/documents/users/$(callerEmail()))
+        ? get(/databases/$(database)/documents/users/$(callerEmail())).data
+        : (exists(/databases/$(database)/documents/users/$(callerEmailLower()))
+          ? get(/databases/$(database)/documents/users/$(callerEmailLower())).data
+          : (exists(/databases/$(database)/documents/students/$(callerEmail()))
+            ? get(/databases/$(database)/documents/students/$(callerEmail())).data
+            : get(/databases/$(database)/documents/students/$(callerEmailLower())).data));
     }
 
-    function isAdmin() {
-      return userExists() && (getUserData().role in ['admin', 'superadmin', 'owner']);
-    }
-
-    function isDriverOrConductor() {
-      return userExists() && (getUserData().role in ['driver', 'conductor']);
+    function callerRole() {
+      return userExists() ? getUserData().get('role', 'student').lower() : '';
     }
 
     function isNotRevoked() {
-      return !userExists() || (getUserData().role != 'revoked' && (!('status' in getUserData()) || getUserData().status != 'Terminated'));
+      return userExists() &&
+             callerRole() != 'revoked' &&
+             getUserData().get('status', 'Active') != 'Terminated' &&
+             getUserData().get('status', 'Active') != 'Suspended';
     }
 
     function isAuthorizedUser() {
       return isAuthenticated() && isNotRevoked();
     }
 
+    function isPlatformOwner() {
+      return isAuthorizedUser() && (callerRole() in ['owner', 'superadmin']);
+    }
+
+    function isAdmin() {
+      return isAuthorizedUser() && (callerRole() in ['admin', 'superadmin', 'owner']);
+    }
+
+    function isDriverOrConductor() {
+      return isAuthorizedUser() && (callerRole() in ['driver', 'conductor']);
+    }
+
+    function callerTenant() {
+      return userExists() ? getUserData().get('tenantId', 'default') : 'default';
+    }
+
+    function sameTenant(data) {
+      return isPlatformOwner() || data.get('tenantId', 'default') == callerTenant();
+    }
+
+    function inTenant(tenantId) {
+      return isPlatformOwner() || callerTenant() == tenantId;
+    }
+
+    function studentAllowedSelfUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        'activeDeviceSessionId',
+        'deviceSwitchLockedUntil',
+        'lastDeviceBoundAt',
+        'phone',
+        'parentPhone',
+        'address',
+        'photoURL',
+        'updatedAt'
+      ]);
+    }
+
+    function driverAllowedBusUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        'location',
+        'speed',
+        'heading',
+        'accuracy',
+        'lastUpdated',
+        'lastUpdate',
+        'isTracking',
+        'trackingMode',
+        'activeWatchers',
+        'activeBroadcaster',
+        'headcount',
+        'locationSource',
+        'updatedAt'
+      ]);
+    }
+
+    function isAssignedCrew(busId, busData) {
+      return isDriverOrConductor() && (
+        ('driverEmails' in busData && (callerEmail() in busData.driverEmails || callerEmailLower() in busData.driverEmails)) ||
+        ('conductorEmails' in busData && (callerEmail() in busData.conductorEmails || callerEmailLower() in busData.conductorEmails)) ||
+        busData.get('driverEmail', '') == callerEmail() ||
+        busData.get('driverEmail', '') == callerEmailLower() ||
+        busData.get('conductorEmail', '') == callerEmail() ||
+        busData.get('conductorEmail', '') == callerEmailLower() ||
+        getUserData().get('assignedBusId', '') == busId
+      );
+    }
+
     // =========================================================================
-    // USERS COLLECTION
+    // USERS COLLECTION (Global Auth & Role Directory, Tenant-Isolated)
     // =========================================================================
     match /users/{email} {
-      allow read: if isAuthenticated() && (
-        isOwnerOf(email) || 
-        request.auth.token.email.lower() == email.lower() || 
-        isAdmin() || 
-        isDriverOrConductor()
-      );
-      allow create: if isAdmin() || (
-        isAuthenticated() && (
-          isOwnerOf(email) || 
-          request.auth.token.email.lower() == email.lower()
-        ) &&
-        (!('role' in request.resource.data) || request.resource.data.role == 'student') &&
-        (!('status' in request.resource.data) || request.resource.data.status in ['Pending', 'Active'])
-      );
-      allow update: if isAdmin() || (
-        isAuthenticated() && 
-        (isOwnerOf(email) || request.auth.token.email.lower() == email.lower()) && 
-        request.resource.data.role == resource.data.role &&
-        (!('passValidity' in request.resource.data) || request.resource.data.passValidity == resource.data.passValidity) &&
-        (!('status' in request.resource.data) || request.resource.data.status == resource.data.status) &&
-        (!('assignedBusId' in request.resource.data) || request.resource.data.assignedBusId == resource.data.assignedBusId) &&
-        (!('assignedRoute' in request.resource.data) || request.resource.data.assignedRoute == resource.data.assignedRoute) &&
-        (!('busRoute' in request.resource.data) || request.resource.data.busRoute == resource.data.busRoute)
-      );
-      allow delete: if isAdmin();
-    }
-
-    // =========================================================================
-    // STUDENTS COLLECTION
-    // =========================================================================
-    match /students/{studentId} {
-      allow read: if isAuthenticated() && (
-        isOwnerOf(studentId) || 
-        request.auth.token.email.lower() == studentId.lower() || 
-        isAdmin() ||
-        isDriverOrConductor()
-      );
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || (
-        isAuthenticated() && (
-          isOwnerOf(studentId) || 
-          request.auth.token.email.lower() == studentId.lower()
-        ) &&
-        (!('role' in request.resource.data) || request.resource.data.role == resource.data.role) &&
-        (!('passValidity' in request.resource.data) || request.resource.data.passValidity == resource.data.passValidity) &&
-        (!('status' in request.resource.data) || request.resource.data.status == resource.data.status)
-      );
-    }
-
-    // =========================================================================
-    // BOARDING LOGS (Atomic Anti-Passback Shift Locks)
-    // =========================================================================
-    match /boarding_logs/{logId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && (isAdmin() || isDriverOrConductor());
-    }
-
-    // =========================================================================
-    // ROUTES COLLECTION
-    // =========================================================================
-    match /routes/{routeId} {
-      allow read: if isAuthorizedUser();
-      allow write: if isAdmin();
-    }
-
-    // =========================================================================
-    // BUS FLEET & REAL-TIME LOCATIONS
-    // =========================================================================
-    match /buses/{busId} {
-      allow read: if isAuthorizedUser();
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || (
-        isDriverOrConductor() && (
-          ('driverEmails' in resource.data && request.auth.token.email in resource.data.driverEmails) ||
-          ('conductorEmails' in resource.data && request.auth.token.email in resource.data.conductorEmails) ||
-          resource.data.driverEmail == request.auth.token.email ||
-          getUserData().assignedBusId == busId
+      allow get: if isPlatformOwner() || (
+        isAuthorizedUser() && (
+          isOwnerOf(email) ||
+          ((isAdmin() || isDriverOrConductor()) && sameTenant(resource.data))
         )
       );
-      
-      match /boardings/{boardingId} {
-        allow read: if isAuthenticated() && (isAdmin() || isDriverOrConductor() || request.auth.token.email == resource.data.studentEmail);
-        allow write: if isAuthenticated() && (isAdmin() || isDriverOrConductor());
-      }
+
+      allow list: if isPlatformOwner() || (
+        (isAdmin() || isDriverOrConductor()) &&
+        sameTenant(resource.data)
+      );
+
+      allow create: if isPlatformOwner() || (
+        isAdmin() &&
+        sameTenant(request.resource.data) &&
+        !(request.resource.data.get('role', 'student').lower() in ['owner', 'superadmin'])
+      ) || (
+        isAuthenticated() &&
+        isOwnerOf(email) &&
+        request.resource.data.get('role', 'student') == 'student' &&
+        request.resource.data.get('status', 'Active') in ['Pending', 'Active'] &&
+        (
+          (exists(/databases/$(database)/documents/students/$(callerEmailLower())) &&
+           request.resource.data.get('tenantId', 'default') == get(/databases/$(database)/documents/students/$(callerEmailLower())).data.get('tenantId', 'default')) ||
+          (request.resource.data.get('tenantId', 'default') != 'default' &&
+           exists(/databases/$(database)/documents/tenants/$(request.resource.data.get('tenantId', 'default'))/students/$(callerEmailLower())))
+        )
+      );
+
+      allow update: if isPlatformOwner() || (
+        isAdmin() &&
+        sameTenant(resource.data) &&
+        sameTenant(request.resource.data) &&
+        !(resource.data.get('role', '').lower() in ['owner', 'superadmin']) &&
+        !(request.resource.data.get('role', '').lower() in ['owner', 'superadmin'])
+      ) || (
+        isAuthorizedUser() &&
+        isOwnerOf(email) &&
+        studentAllowedSelfUpdate()
+      );
+
+      allow delete: if isPlatformOwner() || (
+        isAdmin() &&
+        sameTenant(resource.data) &&
+        !(resource.data.get('role', '').lower() in ['owner', 'superadmin', 'admin'])
+      );
     }
 
     // =========================================================================
-    // DAILY PASSENGER BOARDINGS
+    // ROOT TENANT-DEFAULT OPERATIONAL COLLECTIONS
     // =========================================================================
-    match /daily_boardings/{boardingId} {
-      allow read: if isAuthenticated() && (
-        isAdmin() || 
-        isDriverOrConductor() || 
-        request.auth.token.email == resource.data.studentEmail ||
-        request.auth.token.email.lower() == resource.data.studentEmail ||
-        request.auth.uid == resource.data.studentId
+    match /students/{studentId} {
+      allow read: if isPlatformOwner() || (
+        isAuthorizedUser() && (
+          isOwnerOf(studentId) ||
+          ((isAdmin() || isDriverOrConductor()) && sameTenant(resource.data))
+        )
       );
-      allow create: if isAuthenticated() && (
-        isAdmin() || 
-        isDriverOrConductor() || 
-        request.resource.data.studentEmail == request.auth.token.email ||
-        request.resource.data.studentEmail == request.auth.token.email.lower() ||
-        request.resource.data.studentId == request.auth.uid ||
-        request.resource.data.studentId == request.auth.token.email
+      allow create: if isPlatformOwner() || (isAdmin() && sameTenant(request.resource.data));
+      allow delete: if isPlatformOwner() || (isAdmin() && sameTenant(resource.data));
+      allow update: if isPlatformOwner() || (
+        isAdmin() &&
+        sameTenant(resource.data) &&
+        sameTenant(request.resource.data)
+      ) || (
+        isAuthorizedUser() &&
+        isOwnerOf(studentId) &&
+        studentAllowedSelfUpdate()
       );
-      allow update, delete: if isAdmin();
-      
-      match /logs/{studentId} {
-        allow read: if isAuthenticated() && (isAdmin() || isDriverOrConductor() || request.auth.token.email == resource.data.studentEmail);
-        allow write: if isAuthenticated() && (isAdmin() || isDriverOrConductor());
-      }
     }
 
-    // =========================================================================
-    // ANTI-PASSBACK SHIFT BOARDING LOCKS
-    // =========================================================================
     match /boarding_logs/{logId} {
-      allow read, write: if isAuthenticated() && (isAdmin() || isDriverOrConductor());
+      allow read, write: if isPlatformOwner() || (
+        (isAdmin() || isDriverOrConductor()) && sameTenant(resource == null ? request.resource.data : resource.data)
+      );
+    }
+
+    match /routes/{routeId} {
+      allow read: if isAuthorizedUser() && sameTenant(resource.data);
+      allow create: if isPlatformOwner() || (isAdmin() && sameTenant(request.resource.data));
+      allow update: if isPlatformOwner() || (isAdmin() && sameTenant(resource.data) && sameTenant(request.resource.data));
+      allow delete: if isPlatformOwner() || (isAdmin() && sameTenant(resource.data));
+    }
+
+    match /buses/{busId} {
+      allow read: if isAuthorizedUser() && sameTenant(resource.data);
+      allow create: if isPlatformOwner() || (isAdmin() && sameTenant(request.resource.data));
+      allow delete: if isPlatformOwner() || (isAdmin() && sameTenant(resource.data));
+      allow update: if isPlatformOwner() || (
+        isAdmin() && sameTenant(resource.data) && sameTenant(request.resource.data)
+      ) || (
+        sameTenant(resource.data) &&
+        sameTenant(request.resource.data) &&
+        isAssignedCrew(busId, resource.data) &&
+        driverAllowedBusUpdate()
+      );
+
+      match /boardings/{boardingId} {
+        allow read: if isAuthorizedUser() && (
+          isPlatformOwner() ||
+          isAdmin() ||
+          isDriverOrConductor() ||
+          callerEmailLower() == resource.data.get('studentEmail', '').lower()
+        );
+        allow write: if isPlatformOwner() || isAdmin() || isDriverOrConductor();
+      }
+    }
+
+    match /daily_boardings/{boardingId} {
+      allow read: if isAuthorizedUser() && sameTenant(resource.data) && (
+        isAdmin() ||
+        isDriverOrConductor() ||
+        callerEmailLower() == resource.data.get('studentEmail', '').lower() ||
+        request.auth.uid == resource.data.get('studentId', '')
+      );
+      allow create: if isAuthorizedUser() && sameTenant(request.resource.data) && (isAdmin() || isDriverOrConductor());
+      allow update, delete: if isPlatformOwner() || (isAdmin() && sameTenant(resource.data));
+
+      match /logs/{studentId} {
+        allow read: if isAuthorizedUser() && (isAdmin() || isDriverOrConductor() || callerEmailLower() == resource.data.get('studentEmail', '').lower());
+        allow write: if isAdmin() || isDriverOrConductor();
+      }
     }
 
     match /submitted-boardings/{boardingId} {
-      allow read: if isAuthenticated() && (
-        isAdmin() || 
-        isDriverOrConductor() || 
-        request.auth.token.email == resource.data.studentEmail ||
-        request.auth.token.email.lower() == resource.data.studentEmail
+      allow read: if isAuthorizedUser() && sameTenant(resource.data) && (
+        isAdmin() ||
+        isDriverOrConductor() ||
+        callerEmailLower() == resource.data.get('studentEmail', '').lower()
       );
-      allow create: if isAuthenticated() && (isAdmin() || isDriverOrConductor());
-      allow update, delete: if isAdmin();
+      allow create: if isAuthorizedUser() && sameTenant(request.resource.data) && (isAdmin() || isDriverOrConductor());
+      allow update, delete: if isPlatformOwner() || (isAdmin() && sameTenant(resource.data));
     }
 
-    // =========================================================================
-    // NOTIFICATIONS & ALERTS
-    // =========================================================================
     match /notifications/{notifId} {
-      allow read: if isAuthenticated();
-      allow write: if isAdmin() || isDriverOrConductor();
+      allow read: if isAuthorizedUser() && sameTenant(resource.data);
+      allow create: if isAuthorizedUser() && sameTenant(request.resource.data) && (isAdmin() || isDriverOrConductor());
+      allow update, delete: if isAuthorizedUser() && sameTenant(resource.data) && (isAdmin() || isDriverOrConductor());
     }
 
-    // =========================================================================
-    // LOST & FOUND
-    // =========================================================================
     match /lost-items/{itemId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && (
-        request.resource.data.userEmail == request.auth.token.email || 
-        request.resource.data.userEmail == request.auth.token.email.lower() ||
-        request.resource.data.userId == request.auth.uid ||
-        request.resource.data.userId == request.auth.token.email ||
-        !('userEmail' in request.resource.data) ||
-        request.resource.data.userEmail == "" ||
+      allow read: if isAuthorizedUser() && sameTenant(resource.data);
+      allow create: if isAuthorizedUser() && sameTenant(request.resource.data) && (
+        request.resource.data.get('userEmail', '').lower() == callerEmailLower() ||
+        request.resource.data.get('userId', '') == request.auth.uid ||
+        request.resource.data.get('userId', '').lower() == callerEmailLower() ||
         isAdmin()
       );
-      allow update: if isAdmin() || (
-        isAuthenticated() && (
-          resource.data.userEmail == request.auth.token.email ||
-          resource.data.userEmail == request.auth.token.email.lower() ||
-          resource.data.userId == request.auth.uid ||
-          resource.data.userId == request.auth.token.email
-        )
-      );
-      allow delete: if isAdmin() || (
-        isAuthenticated() && (
-          resource.data.userEmail == request.auth.token.email ||
-          resource.data.userEmail == request.auth.token.email.lower() ||
-          resource.data.userId == request.auth.uid ||
-          resource.data.userId == request.auth.token.email
-        )
+      allow update, delete: if isAuthorizedUser() && sameTenant(resource.data) && (
+        isAdmin() ||
+        resource.data.get('userEmail', '').lower() == callerEmailLower() ||
+        resource.data.get('userId', '') == request.auth.uid ||
+        resource.data.get('userId', '').lower() == callerEmailLower()
       );
     }
 
-    // =========================================================================
-    // SUPPORT TICKETS
-    // =========================================================================
     match /support-queries/{queryId} {
-      allow read: if isAdmin() || (
-        isAuthenticated() && (
-          resource.data.studentEmail == request.auth.token.email ||
-          resource.data.studentEmail == request.auth.token.email.lower() ||
-          resource.data.studentId == request.auth.uid ||
-          resource.data.studentId == request.auth.token.email
-        )
+      allow read: if isAuthorizedUser() && sameTenant(resource.data) && (
+        isAdmin() ||
+        resource.data.get('studentEmail', '').lower() == callerEmailLower() ||
+        resource.data.get('studentId', '') == request.auth.uid ||
+        resource.data.get('studentId', '').lower() == callerEmailLower()
       );
-      allow create: if isAuthenticated() && (
-        request.resource.data.studentEmail == request.auth.token.email || 
-        request.resource.data.studentEmail == request.auth.token.email.lower() || 
-        request.resource.data.studentId == request.auth.uid ||
-        request.resource.data.studentId == request.auth.token.email ||
+      allow create: if isAuthorizedUser() && sameTenant(request.resource.data) && (
+        request.resource.data.get('studentEmail', '').lower() == callerEmailLower() ||
+        request.resource.data.get('studentId', '') == request.auth.uid ||
+        request.resource.data.get('studentId', '').lower() == callerEmailLower() ||
         isAdmin()
       );
-      allow update: if isAdmin() || (
-        isAuthenticated() && (
-          resource.data.studentEmail == request.auth.token.email ||
-          resource.data.studentEmail == request.auth.token.email.lower() ||
-          resource.data.studentId == request.auth.uid ||
-          resource.data.studentId == request.auth.token.email
-        )
+      allow update: if isAuthorizedUser() && sameTenant(resource.data) && (
+        isAdmin() ||
+        resource.data.get('studentEmail', '').lower() == callerEmailLower() ||
+        resource.data.get('studentId', '') == request.auth.uid ||
+        resource.data.get('studentId', '').lower() == callerEmailLower()
       );
-      allow delete: if isAdmin();
+      allow delete: if isPlatformOwner() || (isAdmin() && sameTenant(resource.data));
     }
 
-    // =========================================================================
-    // TRIPS & SESSIONS
-    // =========================================================================
     match /trips/{tripId} {
-      allow read: if isAuthorizedUser();
-      allow write: if isAdmin() || isDriverOrConductor();
+      allow read: if isAuthorizedUser() && sameTenant(resource.data);
+      allow write: if isAuthorizedUser() && sameTenant(resource == null ? request.resource.data : resource.data) && (isAdmin() || isDriverOrConductor());
     }
 
     match /driverSessions/{sessionId} {
-      allow read: if isAdmin() || (
-        isDriverOrConductor() && 
-        resource.data.driverEmail == request.auth.token.email
+      allow read: if isAuthorizedUser() && sameTenant(resource.data) && (
+        isAdmin() ||
+        (isDriverOrConductor() && resource.data.get('driverEmail', '').lower() == callerEmailLower())
       );
-      allow write: if isAdmin() || (
-        isDriverOrConductor() && (
-          ('driverEmail' in request.resource.data && request.resource.data.driverEmail == request.auth.token.email) ||
-          ('driverEmail' in resource.data && resource.data.driverEmail == request.auth.token.email)
-        )
+      allow write: if isAuthorizedUser() && sameTenant(resource == null ? request.resource.data : resource.data) && (
+        isAdmin() ||
+        (isDriverOrConductor() && (
+          request.resource.data.get('driverEmail', '').lower() == callerEmailLower() ||
+          (resource != null && resource.data.get('driverEmail', '').lower() == callerEmailLower())
+        ))
       );
     }
 
     // =========================================================================
-    // TENANT AND SYSTEM SETTINGS
+    // SYSTEM & MULTI-TENANT CONFIGURATION
     // =========================================================================
     match /settings/{settingId} {
-      allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      // Encrypted telematics credentials & platform integrations are strictly Owner-only
+      allow read, write: if settingId in ['tracking', 'maps', 'integrations']
+        ? isPlatformOwner()
+        : (isAuthorizedUser() && (request.method == 'get' || request.method == 'list' ? true : isAdmin()));
     }
 
     match /sub-institutes/{instId} {
-      allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      allow read: if isPlatformOwner() || (isAuthorizedUser() && callerTenant() == instId);
+      allow write: if isPlatformOwner();
     }
 
     match /tenants/{tenantId} {
-      allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      // Single-doc get allowed pre-login so subdomains resolve branding & login domain;
+      // Directory listing, creation, suspension, and deletion are strictly Platform Owner only.
+      allow get: if true;
+      allow list, create, delete: if isPlatformOwner();
+      allow update: if isPlatformOwner() || (
+        isAdmin() &&
+        inTenant(tenantId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['branding', 'settings', 'campusCenter', 'updatedAt'])
+      );
+
+      // Partitioned per-campus subcollections (Zero cross-tenant query leaks)
+      match /students/{studentId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser() && (
+          isOwnerOf(studentId) || isAdmin() || isDriverOrConductor()
+        );
+        allow create, delete: if inTenant(tenantId) && isAdmin();
+        allow update: if inTenant(tenantId) && (
+          isAdmin() ||
+          (isAuthorizedUser() && isOwnerOf(studentId) && studentAllowedSelfUpdate())
+        );
+      }
+
+      match /buses/{busId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser();
+        allow create, delete: if inTenant(tenantId) && isAdmin();
+        allow update: if inTenant(tenantId) && (
+          isAdmin() || (isAssignedCrew(busId, resource.data) && driverAllowedBusUpdate())
+        );
+
+        match /boardings/{boardingId} {
+          allow read: if inTenant(tenantId) && isAuthorizedUser() && (
+            isAdmin() || isDriverOrConductor() || callerEmailLower() == resource.data.get('studentEmail', '').lower()
+          );
+          allow write: if inTenant(tenantId) && (isAdmin() || isDriverOrConductor());
+        }
+      }
+
+      match /routes/{routeId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser();
+        allow write: if inTenant(tenantId) && isAdmin();
+      }
+
+      match /boarding_logs/{logId} {
+        allow read, write: if inTenant(tenantId) && (isAdmin() || isDriverOrConductor());
+      }
+
+      match /daily_boardings/{boardingId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser() && (
+          isAdmin() || isDriverOrConductor() || callerEmailLower() == resource.data.get('studentEmail', '').lower()
+        );
+        allow create: if inTenant(tenantId) && (isAdmin() || isDriverOrConductor());
+        allow update, delete: if inTenant(tenantId) && isAdmin();
+      }
+
+      match /submitted-boardings/{boardingId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser() && (
+          isAdmin() || isDriverOrConductor() || callerEmailLower() == resource.data.get('studentEmail', '').lower()
+        );
+        allow create: if inTenant(tenantId) && (isAdmin() || isDriverOrConductor());
+        allow update, delete: if inTenant(tenantId) && isAdmin();
+      }
+
+      match /notifications/{notifId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser();
+        allow write: if inTenant(tenantId) && (isAdmin() || isDriverOrConductor());
+      }
+
+      match /lost-items/{itemId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser();
+        allow create: if inTenant(tenantId) && isAuthorizedUser() && (
+          isAdmin() ||
+          request.resource.data.get('userEmail', '').lower() == callerEmailLower() ||
+          request.resource.data.get('userId', '') == request.auth.uid
+        );
+        allow update, delete: if inTenant(tenantId) && isAuthorizedUser() && (
+          isAdmin() ||
+          resource.data.get('userEmail', '').lower() == callerEmailLower() ||
+          resource.data.get('userId', '') == request.auth.uid
+        );
+      }
+
+      match /support-queries/{queryId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser() && (
+          isAdmin() ||
+          resource.data.get('studentEmail', '').lower() == callerEmailLower() ||
+          resource.data.get('studentId', '') == request.auth.uid
+        );
+        allow create: if inTenant(tenantId) && isAuthorizedUser() && (
+          isAdmin() ||
+          request.resource.data.get('studentEmail', '').lower() == callerEmailLower() ||
+          request.resource.data.get('studentId', '') == request.auth.uid
+        );
+        allow update: if inTenant(tenantId) && isAuthorizedUser() && (
+          isAdmin() ||
+          resource.data.get('studentEmail', '').lower() == callerEmailLower() ||
+          resource.data.get('studentId', '') == request.auth.uid
+        );
+        allow delete: if inTenant(tenantId) && isAdmin();
+      }
+
+      match /trips/{tripId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser();
+        allow write: if inTenant(tenantId) && (isAdmin() || isDriverOrConductor());
+      }
+
+      match /driverSessions/{sessionId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser() && (
+          isAdmin() || (isDriverOrConductor() && resource.data.get('driverEmail', '').lower() == callerEmailLower())
+        );
+        allow write: if inTenant(tenantId) && (
+          isAdmin() ||
+          (isDriverOrConductor() && request.resource.data.get('driverEmail', '').lower() == callerEmailLower())
+        );
+      }
+
+      match /settings/{settingId} {
+        allow read: if inTenant(tenantId) && isAuthorizedUser();
+        allow write: if inTenant(tenantId) && isAdmin();
+      }
     }
   }
 }

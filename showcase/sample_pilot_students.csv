@@ -1,0 +1,11 @@
+name,email,collegeId,phone,parentPhone,busRoute,pickupStop,assignedBusNumber,passValidity,status
+Aarav Sharma,aarav.sharma@demo-campus.edu,0827CS231042,9800011001,9800021001,R4 - City Center Express,Vijay Nagar Square,Bus #12,2027-06-30,Active
+Ananya Verma,ananya.verma@demo-campus.edu,0827CS231043,9800011002,9800021002,R4 - City Center Express,Palasia Crossing,Bus #12,2027-06-30,Active
+Rohan Kulkarni,rohan.kulkarni@demo-campus.edu,0827IT231018,9800011003,9800021003,R4 - City Center Express,LIG Link Road,Bus #12,2027-06-30,Active
+Diya Nair,diya.nair@demo-campus.edu,0827EC231009,9800011004,9800021004,R1 - West Ring Route,Annapurna Gate,Bus #04,2027-06-30,Active
+Kabir Mehta,kabir.mehta@demo-campus.edu,0827ME231027,9800011005,9800021005,R1 - West Ring Route,Rajendra Nagar,Bus #04,2027-06-30,Active
+Sneha Joshi,sneha.joshi@demo-campus.edu,0827CS231055,9800011006,9800021006,R2 - North Tech Corridor,MR-10 Junction,Bus #08,2027-06-30,Active
+Vikram Patel,vikram.patel@demo-campus.edu,0827CE231014,9800011007,9800021007,R2 - North Tech Corridor,Dewas Naka,Bus #08,2027-06-30,Active
+Priya Deshmukh,priya.deshmukh@demo-campus.edu,0827AI231031,9800011008,9800021008,R4 - City Center Express,Geeta Bhawan,Bus #12,2027-06-30,Active
+Arjun Rathore,arjun.rathore@demo-campus.edu,0827CS231064,9800011009,9800021009,R1 - West Ring Route,Mhow Naka,Bus #04,2026-12-31,Inactive
+Neha Bansal,neha.bansal@demo-campus.edu,0827EC231022,9800011010,9800021010,R2 - North Tech Corridor,Bapat Chauraha,Bus #08,2027-06-30,Active

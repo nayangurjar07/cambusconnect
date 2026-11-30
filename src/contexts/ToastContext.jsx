@@ -62,7 +62,7 @@ export function ToastProvider({ children }) {
       
       {/* Toast Render Overlay - Max 3 toasts, Mobile Responsive Position (Top on mobile, Bottom-Right on desktop) */}
       <div 
-        className="fixed top-3 left-1/2 -translate-x-1/2 sm:translate-x-0 sm:left-auto sm:top-auto sm:bottom-5 sm:right-5 z-50 flex flex-col gap-2 w-[calc(100%-2rem)] max-w-sm pointer-events-none transition-all duration-300"
+        className="fixed top-16 left-1/2 -translate-x-1/2 sm:translate-x-0 sm:left-auto sm:top-auto sm:bottom-5 sm:right-5 z-50 flex flex-col gap-2 w-[calc(100%-1.5rem)] sm:w-[calc(100%-2rem)] max-w-sm pointer-events-none transition-all duration-300"
         aria-live="polite"
       >
         {toasts.map(toast => {

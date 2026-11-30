@@ -281,7 +281,7 @@ export function DriverDashboard() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-5 space-y-5 font-sans text-slate-900">
+    <div className="max-w-4xl mx-auto space-y-4 sm:space-y-5 font-sans text-slate-900">
       {/* Page Header */}
       <PageHeader
         title="Onboard Telemetry Cockpit"
@@ -292,13 +292,13 @@ export function DriverDashboard() {
           </Badge>
         }
         actions={
-          <div className="flex items-center gap-2">
-            <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Bus:</label>
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider shrink-0">Bus:</label>
             <select
               value={selectedBusId}
               disabled={isBroadcasting}
               onChange={(e) => setSelectedBusId(e.target.value)}
-              className="px-3 py-2 text-xs font-bold bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800 disabled:opacity-50"
+              className="flex-1 sm:flex-none w-full sm:w-auto max-w-full min-w-0 px-3 py-2 text-base sm:text-xs font-bold bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800 disabled:opacity-50 truncate"
             >
               {buses.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -340,19 +340,19 @@ export function DriverDashboard() {
 
       {/* Main Live GPS Transmitter Control */}
       <Card>
-        <CardBody className="p-5 sm:p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
-            <div>
-              <span className="text-xs uppercase font-bold tracking-wider text-slate-400 block">
+        <CardBody className="p-4 sm:p-6 space-y-4 sm:space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 sm:pb-4 border-b border-slate-100">
+            <div className="min-w-0">
+              <span className="text-[11px] sm:text-xs uppercase font-bold tracking-wider text-slate-400 block">
                 Live Location Transmitter
               </span>
-              <div className="flex items-center gap-2.5 mt-1">
+              <div className="flex items-center gap-2 sm:gap-2.5 mt-1 min-w-0">
                 <span
-                  className={`h-3 w-3 rounded-full ${
+                  className={`h-3 w-3 rounded-full shrink-0 ${
                     isBroadcasting ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'
                   }`}
                 />
-                <h2 className="text-xl font-bold tracking-tight text-slate-900">
+                <h2 className="text-base sm:text-xl font-bold tracking-tight text-slate-900 truncate">
                   {isBroadcasting
                     ? syncMode === 'HIGH_FREQ_WATCHED'
                       ? 'Broadcasting Live (High-Freq · Watched)'
@@ -363,7 +363,7 @@ export function DriverDashboard() {
             </div>
 
             {!isBroadcasting && !import.meta.env.PROD && (
-              <label className="flex items-center gap-2 text-xs font-semibold bg-slate-50 hover:bg-slate-100 px-3.5 py-2 rounded-xl cursor-pointer select-none border border-slate-200 transition-colors">
+              <label className="flex items-center gap-2 text-xs font-semibold bg-slate-50 hover:bg-slate-100 px-3.5 py-2 rounded-xl cursor-pointer select-none border border-slate-200 transition-colors shrink-0 self-start sm:self-auto">
                 <input
                   type="checkbox"
                   checked={simulationMode}
@@ -376,45 +376,45 @@ export function DriverDashboard() {
           </div>
 
           {/* Telemetry Readout Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 sm:p-3.5 min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
                 Coordinates
               </span>
-              <span className="text-sm font-bold text-slate-900 tabular-nums mt-1 block">
+              <span className="text-xs sm:text-sm font-bold text-slate-900 tabular-nums mt-1 block truncate">
                 {coords.lat ? `${coords.lat}, ${coords.lng}` : '— / —'}
               </span>
             </div>
 
-            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 sm:p-3.5 min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
                 Speed / Accuracy
               </span>
-              <span className="text-sm font-bold text-slate-900 tabular-nums mt-1 block">
+              <span className="text-xs sm:text-sm font-bold text-slate-900 tabular-nums mt-1 block truncate">
                 {coords.speed || 0} km/h{' '}
-                <span className="text-xs text-slate-500 font-normal">
+                <span className="text-[11px] sm:text-xs text-slate-500 font-normal">
                   ({coords.accuracy ? `±${coords.accuracy}m` : '—'})
                 </span>
               </span>
             </div>
 
-            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 sm:p-3.5 min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
                 Active Watchers
               </span>
-              <span className="text-sm font-bold text-blue-600 tabular-nums mt-1 block">
+              <span className="text-xs sm:text-sm font-bold text-blue-600 tabular-nums mt-1 block truncate">
                 {activeWatchers} {activeWatchers === 1 ? 'viewer' : 'viewers'}
               </span>
             </div>
 
-            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+            <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 sm:p-3.5 min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
                 Sync Cadence
               </span>
-              <span className="text-sm font-bold text-slate-900 tabular-nums mt-1 block">
+              <span className="text-xs sm:text-sm font-bold text-slate-900 tabular-nums mt-1 block truncate">
                 {isBroadcasting ? `${Math.round(recommendedIntervalMs / 1000)}s` : 'Paused'}
                 {lastSyncedAt && (
-                  <span className="block text-[10px] text-slate-400 font-normal">Last: {lastSyncedAt}</span>
+                  <span className="block text-[10px] text-slate-400 font-normal truncate">Last: {lastSyncedAt}</span>
                 )}
               </span>
             </div>
@@ -430,7 +430,7 @@ export function DriverDashboard() {
                 icon={Radio}
                 onClick={startLiveTracking}
               >
-                <span>Start Live Location Broadcast — Bus #{currentBus?.number || '—'}</span>
+                Start Live Broadcast · Bus #{currentBus?.number || '—'}
               </Button>
             ) : (
               <Button
@@ -439,7 +439,7 @@ export function DriverDashboard() {
                 fullWidth
                 onClick={stopLiveTracking}
               >
-                <span>End Trip & Stop Broadcasting</span>
+                End Trip & Stop Broadcasting
               </Button>
             )}
           </div>
@@ -450,7 +450,7 @@ export function DriverDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {/* Pass Scanner Launch */}
         <Card>
-          <CardBody className="p-5 flex flex-col justify-between h-full">
+          <CardBody className="p-4 sm:p-5 flex flex-col justify-between h-full">
             <div>
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                 Boarding Verification
@@ -477,17 +477,17 @@ export function DriverDashboard() {
 
         {/* Manual Headcount Control */}
         <Card>
-          <CardBody className="p-5 flex flex-col justify-between h-full">
-            <div className="flex items-center justify-between">
-              <div>
+          <CardBody className="p-4 sm:p-5 flex flex-col justify-between h-full">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                   Onboard Occupancy
                 </span>
-                <h3 className="text-base font-bold text-slate-900 mt-1">
+                <h3 className="text-base font-bold text-slate-900 mt-1 truncate">
                   Bus #{currentBus?.number || '—'} Headcount
                 </h3>
               </div>
-              <div className="text-right">
+              <div className="text-right shrink-0">
                 <span className="text-2xl font-bold text-slate-900 tabular-nums">
                   {currentBus?.headcount || 0}
                 </span>
@@ -518,11 +518,12 @@ export function DriverDashboard() {
       </div>
 
       {/* Bottom Nav Helper Strip */}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
         <Button
           variant="outline"
           icon={Calendar}
           onClick={() => navigate('/driver/schedule')}
+          className="w-full"
         >
           View Route Schedule & Stops
         </Button>
@@ -530,6 +531,7 @@ export function DriverDashboard() {
           variant="outline"
           icon={Bell}
           onClick={() => navigate('/driver/alerts')}
+          className="w-full"
         >
           Dispatch Delay / Incident Alert
         </Button>

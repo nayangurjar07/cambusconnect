@@ -1,15 +1,15 @@
 // src/services/students.js
-import { 
-  db, 
-  collection, 
-  doc, 
-  getDocs, 
-  getDoc, 
-  setDoc, 
-  updateDoc, 
-  deleteDoc, 
-  query, 
-  where, 
+import {
+  db,
+  collection,
+  doc,
+  getDocs,
+  getDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
   orderBy,
   limit,
   startAfter,
@@ -17,9 +17,18 @@ import {
   serverTimestamp,
   createSecondaryAuthUser,
   writeBatch,
-  onSnapshot
+  onSnapshot,
+  getActiveTenantKey,
+  tenantCollection,
+  tenantDoc
 } from '../config/firebase';
 import { generateQrSecret } from '../utils/crypto';
+
+export function getDefaultPassValidityDate(yearsAhead = 1) {
+  const target = new Date();
+  target.setFullYear(target.getFullYear() + yearsAhead);
+  return target.toISOString().split('T')[0];
+}
 
 // ==========================================
 // STUDENT PROFILE MANAGEMENT
@@ -33,14 +42,15 @@ let totalCountCache = { key: '', count: 0, timestamp: 0 };
 const COUNT_CACHE_TTL_MS = 60 * 1000; // 1 minute
 
 export async function getPaginatedStudents(pageSize = 25, lastVisible = null, routeFilter = 'ALL', statusFilter = 'ALL', searchQuery = '') {
-  const studentsCol = collection(db, 'students');
+  const tenantKey = getActiveTenantKey();
+  const studentsCol = tenantCollection('students');
   const conditions = [];
 
   // Basic filters
   if (routeFilter !== 'ALL') {
     conditions.push(where('busRoute', '==', routeFilter));
   }
-  
+
   if (statusFilter !== 'ALL') {
     if (statusFilter === 'ACTIVE' || statusFilter === 'REVOKED' || statusFilter === 'INACTIVE') {
       conditions.push(where('status', '==', statusFilter === 'ACTIVE' ? 'Active' : (statusFilter === 'REVOKED' ? 'Revoked' : 'Inactive')));
@@ -66,34 +76,40 @@ export async function getPaginatedStudents(pageSize = 25, lastVisible = null, ro
     const snap = await getDocs(q);
     let students = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
-    // Dual-Collection Sync: Also check users collection for role === 'student' to ensure no registered student is missed
+    // Dual-Collection Sync scoped strictly to active tenant partition
     if (students.length === 0 || students.length < pageSize) {
       try {
         const usersCol = collection(db, 'users');
-        const userConditions = [where('role', '==', 'student')];
-        if (routeFilter !== 'ALL') {
+        const userConditions =
+          tenantKey !== 'default'
+            ? [where('tenantId', '==', tenantKey)]
+            : [where('role', '==', 'student')];
+        if (routeFilter !== 'ALL' && tenantKey === 'default') {
           userConditions.push(where('busRoute', '==', routeFilter));
         }
         const userSnap = await getDocs(query(usersCol, ...userConditions, limit(pageSize)));
         const existingEmails = new Set(students.map(s => (s.email || s.id || '').toLowerCase()));
-        
+
         userSnap.docs.forEach(d => {
           const uData = d.data();
+          if (String(uData.role || '').toLowerCase() !== 'student') return;
+          if (String(uData.tenantId || 'default').toLowerCase() !== tenantKey) return;
+          if (routeFilter !== 'ALL' && uData.busRoute !== routeFilter) return;
+
           const email = (uData.email || d.id).toLowerCase();
           if (!existingEmails.has(email)) {
             if (searchQuery && searchQuery.trim()) {
-              const q = searchQuery.toLowerCase().trim();
+              const qStr = searchQuery.toLowerCase().trim();
               const name = (uData.name || '').toLowerCase();
               const enrollment = (uData.collegeId || uData.enrollment || uData.enrollmentId || '').toLowerCase();
               const route = (uData.busRoute || uData.route || '').toLowerCase();
               const busNum = String(uData.assignedBusNumber || uData.busNumber || '').toLowerCase();
-              const matches = name.includes(q) || email.includes(q) || enrollment.includes(q) || route.includes(q) || busNum.includes(q);
+              const matches = name.includes(qStr) || email.includes(qStr) || enrollment.includes(qStr) || route.includes(qStr) || busNum.includes(qStr);
               if (!matches) return;
             }
             students.push({ id: d.id, ...uData });
             existingEmails.add(email);
-            // Self-healing auto-mirror to students collection
-            setDoc(doc(db, 'students', email), { ...uData, email }, { merge: true }).catch(() => {});
+            setDoc(tenantDoc('students', email, tenantKey), { ...uData, email, tenantId: tenantKey }, { merge: true }).catch(() => {});
           }
         });
       } catch (userErr) {
@@ -143,7 +159,7 @@ export async function getStudentProfile(identifier) {
 
   // 2. Direct document lookup by ID / Email
   try {
-    const docRef = doc(db, 'students', cacheKey);
+    const docRef = tenantDoc('students', cacheKey);
     const snap = await getDoc(docRef);
     if (snap.exists()) {
       result = { id: snap.id, ...snap.data() };
@@ -155,7 +171,7 @@ export async function getStudentProfile(identifier) {
   // 3. Query Firestore by collegeId, enrollment, or email
   if (!result) {
     try {
-      const studentsCol = collection(db, 'students');
+      const studentsCol = tenantCollection('students');
 
       // Query by collegeId
       const qCollege = query(studentsCol, where('collegeId', '==', clean));
@@ -200,7 +216,8 @@ export async function getStudentProfile(identifier) {
 }
 
 export async function createStudent(data) {
-  const email = data.email.toLowerCase().trim();
+  const email = String(data.email || '').toLowerCase().trim();
+  const tenantId = getActiveTenantKey();
 
   if (data.password) {
     try {
@@ -213,24 +230,25 @@ export async function createStudent(data) {
   }
 
   const qrSecret = generateQrSecret();
-  const collegeId = data.collegeId || data.enrollment || '';
-  const busRoute = data.busRoute || '';
-  const passValidity = data.passValidity || '2026-12-31';
+  const collegeId = String(data.collegeId || data.enrollment || '').trim();
+  const busRoute = String(data.busRoute || '').trim();
+  const passValidity = data.passValidity || getDefaultPassValidityDate(1);
   const status = data.status || 'Active';
 
   const studentPayload = {
-    name: data.name,
+    name: String(data.name || '').trim(),
     email,
     role: 'student',
+    tenantId,
     qrSecret,
     collegeId,
     enrollment: collegeId,
-    phone: data.phone || '',
-    parentPhone: data.parentPhone || '',
+    phone: String(data.phone || '').trim(),
+    parentPhone: String(data.parentPhone || '').trim(),
     busRoute,
-    assignedBusId: data.assignedBusId || '',
-    assignedBusNumber: data.assignedBusNumber || '',
-    pickupStop: data.pickupStop || '',
+    assignedBusId: String(data.assignedBusId || '').trim(),
+    assignedBusNumber: String(data.assignedBusNumber || '').trim(),
+    pickupStop: String(data.pickupStop || '').trim(),
     passValidity,
     status,
     qrCodeData: JSON.stringify({
@@ -238,16 +256,17 @@ export async function createStudent(data) {
       collegeId,
       name: data.name,
       route: busRoute,
+      tenantId,
       validity: passValidity
     }),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   };
 
-  // Dual-Write: Populate both /students and /users
-  const studentDocRef = doc(db, 'students', email);
+  // Dual-Write: Populate active tenant /students and global auth /users
+  const studentDocRef = tenantDoc('students', email, tenantId);
   const userDocRef = doc(db, 'users', email);
-  
+
   await Promise.all([
     setDoc(studentDocRef, studentPayload, { merge: true }),
     setDoc(userDocRef, studentPayload, { merge: true })
@@ -258,48 +277,65 @@ export async function createStudent(data) {
 }
 
 export async function updateStudent(email, data) {
-  const cleanEmail = email.toLowerCase().trim();
-  const studentDocRef = doc(db, 'students', cleanEmail);
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  const tenantId = getActiveTenantKey();
+  const studentDocRef = tenantDoc('students', cleanEmail, tenantId);
   const userDocRef = doc(db, 'users', cleanEmail);
-  
-  const payload = {
-    ...data,
+
+  const allowedKeys = [
+    'name', 'collegeId', 'enrollment', 'phone', 'parentPhone',
+    'busRoute', 'assignedBusId', 'assignedBusNumber', 'busNumber',
+    'assignedBus', 'pickupStop', 'passValidity', 'status', 'photoURL'
+  ];
+  const safeUpdate = {
     role: 'student',
+    tenantId,
     updatedAt: serverTimestamp()
   };
+  for (const key of allowedKeys) {
+    if (key in data && data[key] !== undefined) {
+      safeUpdate[key] = data[key];
+    }
+  }
 
   await Promise.allSettled([
-    updateDoc(studentDocRef, payload),
-    setDoc(userDocRef, payload, { merge: true })
+    updateDoc(studentDocRef, safeUpdate),
+    setDoc(userDocRef, safeUpdate, { merge: true })
   ]);
-  
-  // Invalidate cache immediately
+
   profileCache.delete(cleanEmail);
-  if (data.collegeId) profileCache.delete(data.collegeId.toLowerCase());
-  if (data.enrollment) profileCache.delete(data.enrollment.toLowerCase());
+  if (data.collegeId) profileCache.delete(String(data.collegeId).toLowerCase());
+  if (data.enrollment) profileCache.delete(String(data.enrollment).toLowerCase());
 }
 
 export async function deleteStudent(email) {
-  const cleanEmail = email.toLowerCase().trim();
-  const studentDocRef = doc(db, 'students', cleanEmail);
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  const tenantId = getActiveTenantKey();
+  const studentDocRef = tenantDoc('students', cleanEmail, tenantId);
   const userDocRef = doc(db, 'users', cleanEmail);
-  
+
   await Promise.allSettled([
     deleteDoc(studentDocRef),
     deleteDoc(userDocRef)
   ]);
-  
-  // Invalidate cache immediately
+
   profileCache.delete(cleanEmail);
 }
 
 export async function regenerateQrSecret(email) {
-  const cleanEmail = email.toLowerCase().trim();
-  const docRef = doc(db, 'students', cleanEmail);
-  await updateDoc(docRef, {
-    qrSecret: generateQrSecret(),
-    updatedAt: serverTimestamp()
-  });
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  const tenantId = getActiveTenantKey();
+  const secret = generateQrSecret();
+  await Promise.allSettled([
+    updateDoc(tenantDoc('students', cleanEmail, tenantId), {
+      qrSecret: secret,
+      updatedAt: serverTimestamp()
+    }),
+    updateDoc(doc(db, 'users', cleanEmail), {
+      qrSecret: secret,
+      updatedAt: serverTimestamp()
+    })
+  ]);
   profileCache.delete(cleanEmail);
 }
 
@@ -371,7 +407,7 @@ export async function bulkDeleteStudents(emails) {
     
     for (const email of chunk) {
       const cleanEmail = email.toLowerCase().trim();
-      const studentDocRef = doc(db, 'students', cleanEmail);
+      const studentDocRef = tenantDoc('students', cleanEmail);
       const userDocRef = doc(db, 'users', cleanEmail);
       batch.delete(studentDocRef);
       batch.delete(userDocRef);
@@ -401,7 +437,7 @@ export async function bulkUpdateStudentStatus(emails, status) {
     
     for (const email of chunk) {
       const cleanEmail = email.toLowerCase().trim();
-      const studentDocRef = doc(db, 'students', cleanEmail);
+      const studentDocRef = tenantDoc('students', cleanEmail);
       const userDocRef = doc(db, 'users', cleanEmail);
       const updateData = {
         status,
@@ -434,7 +470,7 @@ export async function bulkExtendPassValidity(emails, passValidityIsoDate) {
     
     for (const email of chunk) {
       const cleanEmail = email.toLowerCase().trim();
-      const studentDocRef = doc(db, 'students', cleanEmail);
+      const studentDocRef = tenantDoc('students', cleanEmail);
       const userDocRef = doc(db, 'users', cleanEmail);
       const updateData = {
         passValidity: passValidityIsoDate,
@@ -475,7 +511,7 @@ export const DEFAULT_STUDENT_SCHEMA = [
 ];
 
 export function subscribeToStudentSchema(onUpdate, onError) {
-  const docRef = doc(db, 'settings', 'studentImportSchema');
+  const docRef = tenantDoc('settings', 'studentImportSchema');
   return onSnapshot(docRef, (snap) => {
     if (snap.exists() && Array.isArray(snap.data().fields)) {
       const loaded = snap.data().fields.filter(f => !FORBIDDEN_FIELDS.includes(f.key.toLowerCase()));
@@ -510,7 +546,7 @@ export async function saveStudentSchema(fields) {
     }
     return f;
   });
-  const docRef = doc(db, 'settings', 'studentImportSchema');
+  const docRef = tenantDoc('settings', 'studentImportSchema');
   await setDoc(docRef, {
     fields: ensured,
     updatedAt: serverTimestamp()
@@ -610,6 +646,8 @@ export function validateStudentRow(row, schema = DEFAULT_STUDENT_SCHEMA, routesL
 
 export async function batchImportStudents(validRows, onProgress) {
   const CHUNK_SIZE = 200;
+  const tenantId = getActiveTenantKey();
+  const defaultValidity = getDefaultPassValidityDate(1);
   let importedCount = 0;
 
   for (let i = 0; i < validRows.length; i += CHUNK_SIZE) {
@@ -620,23 +658,26 @@ export async function batchImportStudents(validRows, onProgress) {
       const email = (student.email || '').toLowerCase().trim();
       if (!email) return;
 
-      const studentDocRef = doc(db, 'students', email);
+      const studentDocRef = tenantDoc('students', email, tenantId);
       const userDocRef = doc(db, 'users', email);
       const collegeId = student.collegeId || student.collegeid || student.enrollment || '';
-      
+      const qrSecret = generateQrSecret();
+
       const payload = {
         name: student.name || '',
-        email: email,
-        collegeId: collegeId,
+        email,
+        collegeId,
         enrollment: collegeId,
         phone: student.phone || '',
         parentPhone: student.parentPhone || student.parentphone || '',
         busRoute: student.busRoute || student.busroute || '',
         pickupStop: student.pickupStop || student.pickupstop || '',
         assignedBusNumber: student.assignedBusNumber || student.assignedbusnumber || '',
-        passValidity: student.passValidity || student.passvalidity || '2026-12-31',
+        passValidity: student.passValidity || student.passvalidity || defaultValidity,
         status: student.status || 'Active',
         role: 'student',
+        tenantId,
+        qrSecret,
         importedAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       };

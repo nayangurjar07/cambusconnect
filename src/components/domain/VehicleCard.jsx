@@ -32,33 +32,35 @@ export function VehicleCard({ bus, onClick, compact = false }) {
   return (
     <div
       onClick={onClick}
-      className={`bg-white border border-slate-200/80 rounded-2xl p-5 shadow-[0_2px_12px_rgba(0,0,0,0.03)] transition-all ${
+      className={`bg-white border border-slate-200/80 rounded-2xl p-3.5 sm:p-5 shadow-[0_2px_12px_rgba(0,0,0,0.03)] transition-all ${
         onClick ? 'cursor-pointer hover:border-slate-300 hover:shadow-md' : ''
       }`}
     >
-      <div className="flex items-start justify-between mb-4">
-        <div className="flex items-center gap-3">
-          <span className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-700 font-bold text-sm flex items-center justify-center shrink-0 shadow-2xs">
+      <div className="flex items-start justify-between gap-2 mb-3.5 sm:mb-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-blue-50 text-blue-700 font-bold text-sm flex items-center justify-center shrink-0 shadow-2xs">
             {bus.number}
           </span>
-          <div>
-            <h4 className="text-sm font-bold text-slate-900">Bus {bus.number}</h4>
-            <p className="text-xs text-slate-500 font-medium">{bus.route || 'Campus Express'}</p>
+          <div className="min-w-0">
+            <h4 className="text-sm font-bold text-slate-900 truncate">Bus {bus.number}</h4>
+            <p className="text-xs text-slate-500 font-medium truncate">{bus.route || 'Campus Express'}</p>
           </div>
         </div>
-        <StatusIndicator status={bus.status} />
+        <div className="shrink-0">
+          <StatusIndicator status={bus.status} />
+        </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-2.5 text-xs">
-        <div className="bg-slate-50/70 rounded-xl p-2.5 border border-slate-150/60">
+      <div className="grid grid-cols-1 min-[360px]:grid-cols-3 gap-2 sm:gap-2.5 text-xs">
+        <div className="bg-slate-50/70 rounded-xl p-2.5 border border-slate-150/60 min-w-0">
           <span className="text-[10px] uppercase font-bold text-slate-400">Driver</span>
           <div className="font-semibold text-slate-800 truncate mt-0.5">{bus.driver || '—'}</div>
         </div>
-        <div className="bg-slate-50/70 rounded-xl p-2.5 border border-slate-150/60">
+        <div className="bg-slate-50/70 rounded-xl p-2.5 border border-slate-150/60 min-w-0">
           <span className="text-[10px] uppercase font-bold text-slate-400">Capacity</span>
           <div className="font-semibold text-slate-800 truncate mt-0.5">{bus.headcount || 0} riders</div>
         </div>
-        <div className="bg-blue-50/60 rounded-xl p-2.5 border border-blue-100/60">
+        <div className="bg-blue-50/60 rounded-xl p-2.5 border border-blue-100/60 min-w-0">
           <span className="text-[10px] uppercase font-bold text-blue-500">ETA</span>
           <div className="font-bold text-blue-700 truncate mt-0.5">{bus.eta || '8-12 min'}</div>
         </div>

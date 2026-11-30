@@ -55,14 +55,14 @@ export function ConfirmModal({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+        <div className="flex flex-wrap-reverse sm:flex-nowrap items-center justify-end gap-2 sm:gap-2.5 pt-3 border-t border-slate-100">
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={onClose}
             disabled={isLoading}
-            className="rounded-xl px-4"
+            className="w-full sm:w-auto rounded-xl px-4"
           >
             {cancelText}
           </Button>
@@ -72,7 +72,7 @@ export function ConfirmModal({
             size="sm"
             onClick={handleConfirm}
             isLoading={isLoading}
-            className="rounded-xl px-5 font-bold shadow-md"
+            className="w-full sm:w-auto rounded-xl px-5 font-bold shadow-md"
           >
             {confirmText}
           </Button>

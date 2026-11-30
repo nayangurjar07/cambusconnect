@@ -26,7 +26,7 @@ export function Input({
         <input
           type={type}
           className={cn(
-            "w-full text-sm bg-white/70 border border-slate-200 text-slate-900 shadow-[0_1px_4px_rgba(0,0,0,0.04)] transition-all duration-200",
+            "w-full text-base sm:text-sm bg-white/70 border border-slate-200 text-slate-900 shadow-[0_1px_4px_rgba(0,0,0,0.04)] transition-all duration-200",
             "placeholder:text-slate-400 placeholder:font-normal",
             "focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 focus:bg-white",
             "disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed",

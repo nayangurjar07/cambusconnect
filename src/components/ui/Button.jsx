@@ -15,7 +15,7 @@ export function Button({
   icon: Icon,
   ...props
 }) {
-  const base = "inline-flex items-center justify-center font-semibold transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed select-none cursor-pointer whitespace-nowrap hover:-translate-y-[1px] active:scale-[0.97] active:translate-y-0";
+  const base = "inline-flex items-center justify-center max-w-full min-w-0 overflow-hidden font-semibold transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed select-none cursor-pointer whitespace-nowrap hover:-translate-y-[1px] active:scale-[0.97] active:translate-y-0";
 
   const variants = {
     primary:   "bg-gradient-to-b from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-white shadow-lg shadow-blue-500/30 border-t border-blue-400 active:bg-blue-800",
@@ -52,7 +52,9 @@ export function Button({
       ) : Icon ? (
         <Icon className="w-4 h-4 shrink-0" />
       ) : null}
-      {children}
+      {children !== undefined && children !== null && children !== false ? (
+        <span className="truncate">{children}</span>
+      ) : null}
     </button>
   );
 }

@@ -80,9 +80,9 @@ function SupportTab() {
                 <p className="text-xs text-gray-600 mt-1.5 line-clamp-3 leading-relaxed">
                   {q.message}
                 </p>
-                <div className="mt-3 pt-2.5 border-t border-gray-100 text-xs text-gray-500 space-y-0.5">
-                  <div>From: <span className="font-medium text-gray-800">{q.studentName || 'Student'}</span></div>
-                  <div>Email: <span className="text-gray-600">{q.studentEmail}</span></div>
+                <div className="mt-3 pt-2.5 border-t border-gray-100 text-xs text-gray-500 space-y-0.5 min-w-0">
+                  <div className="truncate">From: <span className="font-medium text-gray-800">{q.studentName || 'Student'}</span></div>
+                  <div className="truncate">Email: <span className="text-gray-600 break-all">{q.studentEmail}</span></div>
                   {q.adminNotes && (
                     <div className="p-2 bg-gray-50 rounded-md text-gray-700 text-xs mt-2">
                       <span className="font-medium">Note:</span> {q.adminNotes}
@@ -130,14 +130,14 @@ function SupportTab() {
             </label>
             <textarea
               rows={3}
-              className="w-full bg-white border border-gray-200 rounded-md p-2.5 text-xs text-gray-900 focus:ring-1 focus:ring-blue-600 focus:border-blue-600 focus:outline-none"
+              className="w-full bg-white border border-gray-200 rounded-md p-2.5 text-base sm:text-xs text-gray-900 focus:ring-1 focus:ring-blue-600 focus:border-blue-600 focus:outline-none"
               placeholder="e.g. Spoke with driver of Bus 14. Stop verified."
               value={adminNotes}
               onChange={(e) => setAdminNotes(e.target.value)}
             />
           </div>
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-gray-100">
-            <Button variant="ghost" size="sm" onClick={() => setSelectedQuery(null)}>
+          <div className="flex flex-wrap-reverse sm:flex-nowrap items-center justify-end gap-2 pt-3 border-t border-gray-100">
+            <Button variant="ghost" size="sm" onClick={() => setSelectedQuery(null)} className="w-full sm:w-auto">
               Cancel
             </Button>
             <Button 
@@ -145,6 +145,7 @@ function SupportTab() {
               size="sm" 
               onClick={() => handleResolve('Pending')} 
               isLoading={updating}
+              className="w-full sm:w-auto"
             >
               Mark Pending
             </Button>
@@ -154,6 +155,7 @@ function SupportTab() {
               icon={Check} 
               onClick={() => handleResolve('Resolved')} 
               isLoading={updating}
+              className="w-full sm:w-auto"
             >
               Resolve Ticket
             </Button>
@@ -307,9 +309,9 @@ export function AdminHelpDesk() {
         subtitle="Manage support tickets and lost & found items"
       />
 
-      <div className="flex border-b border-gray-200">
+      <div className="flex flex-wrap border-b border-gray-200 gap-1">
         <button
-          className={`pb-2 px-4 text-sm font-medium transition-colors ${
+          className={`pb-2 px-3 sm:px-4 text-xs sm:text-sm font-medium whitespace-nowrap transition-colors cursor-pointer ${
             activeTab === 'support'
               ? 'border-b-2 border-blue-600 text-blue-600'
               : 'text-gray-500 hover:text-gray-700'
@@ -317,12 +319,12 @@ export function AdminHelpDesk() {
           onClick={() => setActiveTab('support')}
         >
           <div className="flex items-center gap-2">
-            <MessageSquare className="w-4 h-4" />
+            <MessageSquare className="w-4 h-4 shrink-0" />
             Support Tickets
           </div>
         </button>
         <button
-          className={`pb-2 px-4 text-sm font-medium transition-colors ${
+          className={`pb-2 px-3 sm:px-4 text-xs sm:text-sm font-medium whitespace-nowrap transition-colors cursor-pointer ${
             activeTab === 'lostfound'
               ? 'border-b-2 border-blue-600 text-blue-600'
               : 'text-gray-500 hover:text-gray-700'
@@ -330,8 +332,8 @@ export function AdminHelpDesk() {
           onClick={() => setActiveTab('lostfound')}
         >
           <div className="flex items-center gap-2">
-            <Search className="w-4 h-4" />
-            Lost & Found
+            <Search className="w-4 h-4 shrink-0" />
+            Lost &amp; Found
           </div>
         </button>
       </div>

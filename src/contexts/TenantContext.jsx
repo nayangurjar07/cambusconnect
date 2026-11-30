@@ -1,58 +1,174 @@
 // src/contexts/TenantContext.jsx
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { getActiveTenant } from '../config/firebase';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import {
+  getActiveTenant,
+  setActiveTenantKey,
+  resolveTenantSubdomain,
+  sanitizeTenantSlug
+} from '../config/firebase';
+import {
+  DEFAULT_SAAS_BRANDING,
+  subscribeToTenantConfig,
+  subscribeToAllTenants
+} from '../services/tenants';
 
 const TenantContext = createContext(null);
 
-const DEFAULT_BRANDING = {
-  name: "Cambus Connect",
-  shortName: "Campus",
-  logoUrl: "https://via.placeholder.com/150/2563eb/ffffff?text=Cambus",
-  colors: {
-    primary: "#2563eb",
-    secondary: "#ffffff",
-    background: "#f8fafc",
-    text: "#0f172a"
-  }
-};
+function makeFallbackTenant(key) {
+  return {
+    id: key,
+    slug: key,
+    status: 'active',
+    firebaseConfig: getActiveTenant().firebaseConfig,
+    branding: DEFAULT_SAAS_BRANDING,
+    emailDomains: []
+  };
+}
 
 export function TenantProvider({ children }) {
-  const [tenantKey, setTenantKey] = useState('default');
-  const [tenant, setTenant] = useState({
-    firebaseConfig: getActiveTenant().firebaseConfig,
-    branding: DEFAULT_BRANDING
-  });
+  const initialResolution = resolveTenantSubdomain();
+  const initialKey = initialResolution.slug || getActiveTenant().id || 'default';
+  setActiveTenantKey(initialKey);
 
-  const updateTenantBranding = (brandingUpdates) => {
-    setTenant(prev => ({
+  const [tenantKey, setTenantKey] = useState(initialKey);
+  const [subdomainSlug] = useState(initialResolution.slug);
+  const [isSubdomainLocked] = useState(initialResolution.source === 'subdomain' || initialResolution.source === 'query');
+  const [tenant, setTenant] = useState(() => makeFallbackTenant(initialKey));
+  const [tenantLoading, setTenantLoading] = useState(Boolean(initialResolution.slug && initialResolution.slug !== 'default'));
+  const [tenantNotFound, setTenantNotFound] = useState(false);
+  const [allTenantsMap, setAllTenantsMap] = useState({});
+  const [allTenantsList, setAllTenantsList] = useState([]);
+  const [isOwnerDirectoryEnabled, setOwnerDirectoryEnabled] = useState(false);
+
+  // Sync active tenant document dynamically from Firestore `/tenants/{tenantKey}`
+  useEffect(() => {
+    setActiveTenantKey(tenantKey);
+
+    if (!tenantKey) {
+      setTenant(makeFallbackTenant('default'));
+      setTenantLoading(false);
+      return;
+    }
+
+    if (tenantKey !== 'default') {
+      setTenantLoading(true);
+    }
+
+    const unsub = subscribeToTenantConfig(
+      tenantKey,
+      (docData) => {
+        if (!docData) {
+          setTenant(makeFallbackTenant(tenantKey));
+          setTenantNotFound(false);
+        } else if (docData.exists === false && tenantKey !== 'default') {
+          setTenantNotFound(true);
+          setTenant(makeFallbackTenant(tenantKey));
+        } else {
+          setTenantNotFound(false);
+          setTenant({
+            ...makeFallbackTenant(tenantKey),
+            ...docData,
+            branding: {
+              ...DEFAULT_SAAS_BRANDING,
+              ...(docData.branding || {}),
+              colors: {
+                ...DEFAULT_SAAS_BRANDING.colors,
+                ...(docData.branding?.colors || {})
+              }
+            }
+          });
+        }
+        setTenantLoading(false);
+      },
+      () => {
+        setTenantLoading(false);
+      }
+    );
+
+    return () => unsub();
+  }, [tenantKey]);
+
+  // Platform Owner live directory subscription
+  useEffect(() => {
+    if (!isOwnerDirectoryEnabled) return;
+    const unsub = subscribeToAllTenants((list) => {
+      setAllTenantsList(list);
+      const nextMap = {};
+      list.forEach((item) => {
+        nextMap[item.id] = {
+          ...makeFallbackTenant(item.id),
+          ...item,
+          branding: {
+            ...DEFAULT_SAAS_BRANDING,
+            ...(item.branding || {}),
+            colors: {
+              ...DEFAULT_SAAS_BRANDING.colors,
+              ...(item.branding?.colors || {})
+            }
+          }
+        };
+      });
+      setAllTenantsMap(nextMap);
+    });
+    return () => unsub();
+  }, [isOwnerDirectoryEnabled]);
+
+  const updateTenantBranding = useCallback((brandingUpdates) => {
+    setTenant((prev) => ({
       ...prev,
       branding: {
         ...prev.branding,
-        ...brandingUpdates
+        ...brandingUpdates,
+        colors: {
+          ...prev.branding?.colors,
+          ...(brandingUpdates?.colors || {})
+        }
       }
     }));
-  };
+  }, []);
 
-  const changeTenant = async (newKey) => {
-    console.warn("Tenant switching is disabled.");
-  };
+  const changeTenant = useCallback(async (newKey) => {
+    const clean = sanitizeTenantSlug(newKey);
+    if (!clean) {
+      throw new Error('Invalid tenant identifier.');
+    }
+    setActiveTenantKey(clean);
+    setTenantKey(clean);
+    return clean;
+  }, []);
 
+  // Apply dynamic CSS brand color variables & document title
   useEffect(() => {
-    // Dynamic CSS variables for branding
     if (tenant?.branding?.colors?.primary) {
       document.documentElement.style.setProperty('--brand-primary', tenant.branding.colors.primary);
     }
-  }, [tenant]);
+    if (tenant?.branding?.shortName && tenantKey !== 'default') {
+      document.title = `${tenant.branding.shortName} · Cambus Connect`;
+    } else {
+      document.title = 'Cambus Connect — Intelligent Campus Transit Platform';
+    }
+  }, [tenant, tenantKey]);
+
+  const tenantStatus = (tenant?.status || 'active').toLowerCase();
 
   return (
-    <TenantContext.Provider value={{
-      tenantKey,
-      tenant,
-      branding: tenant.branding,
-      changeTenant,
-      updateTenantBranding,
-      allTenants: { default: tenant }
-    }}>
+    <TenantContext.Provider
+      value={{
+        tenantKey,
+        tenant,
+        branding: tenant.branding || DEFAULT_SAAS_BRANDING,
+        tenantStatus,
+        tenantLoading,
+        tenantNotFound,
+        subdomainSlug,
+        isSubdomainLocked,
+        changeTenant,
+        updateTenantBranding,
+        setOwnerDirectoryEnabled,
+        allTenants: Object.keys(allTenantsMap).length > 0 ? allTenantsMap : { [tenantKey]: tenant },
+        allTenantsList
+      }}
+    >
       {children}
     </TenantContext.Provider>
   );
@@ -61,7 +177,7 @@ export function TenantProvider({ children }) {
 export function useTenant() {
   const context = useContext(TenantContext);
   if (!context) {
-    throw new Error("useTenant must be used within a TenantProvider");
+    throw new Error('useTenant must be used within a TenantProvider');
   }
   return context;
 }

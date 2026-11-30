@@ -4,8 +4,8 @@ import {
   Clock, Bus, Users, Search, Calendar, Save, CheckCircle2, 
   AlertCircle, Radio, User, Phone, Plus, Trash2, Download 
 } from 'lucide-react';
-import { 
-  db, collection, doc, query, where, orderBy, limit, onSnapshot, serverTimestamp 
+import {
+  db, collection, doc, query, where, orderBy, limit, onSnapshot, serverTimestamp, tenantCollection
 } from '../../config/firebase';
 import { 
   subscribeToShiftConfig, 
@@ -45,7 +45,7 @@ export function AdminShifts() {
 
   // 1. Subscribe to buses (for headcounts and route info)
   useEffect(() => {
-    const unsubBuses = onSnapshot(collection(db, 'buses'), (snapshot) => {
+    const unsubBuses = onSnapshot(tenantCollection('buses'), (snapshot) => {
       const map = {};
       snapshot.forEach(d => {
         map[d.id] = { id: d.id, ...d.data() };
@@ -57,7 +57,7 @@ export function AdminShifts() {
 
   // 2. Subscribe to Active driver sessions
   useEffect(() => {
-    const q = query(collection(db, 'driverSessions'), where('status', '==', 'Active'));
+    const q = query(tenantCollection('driverSessions'), where('status', '==', 'Active'));
     const unsub = onSnapshot(q, (snapshot) => {
       const list = [];
       snapshot.forEach(d => list.push({ id: d.id, ...d.data() }));
@@ -71,9 +71,9 @@ export function AdminShifts() {
   // 3. Subscribe to Stopped driver sessions (history)
   useEffect(() => {
     const q = query(
-      collection(db, 'driverSessions'), 
-      where('status', '==', 'Stopped'), 
-      orderBy('startTime', 'desc'), 
+      tenantCollection('driverSessions'),
+      where('status', '==', 'Stopped'),
+      orderBy('startTime', 'desc'),
       limit(50)
     );
     const unsub = onSnapshot(q, (snapshot) => {
@@ -97,7 +97,7 @@ export function AdminShifts() {
   // 5. Subscribe to Submitted Boardings
   useEffect(() => {
     const q = query(
-      collection(db, 'submitted-boardings'),
+      tenantCollection('submitted-boardings'),
       orderBy('submittedAt', 'desc'),
       limit(50)
     );
@@ -386,7 +386,7 @@ export function AdminShifts() {
                 onChange={(e) => setHistorySearch(e.target.value)}
               />
             </div>
-            <div className="w-44">
+            <div className="w-full sm:w-44">
               <Input
                 type="date"
                 value={historyDate}
@@ -404,7 +404,50 @@ export function AdminShifts() {
             )}
           </div>
 
-          <Card>
+          {/* Mobile Card List (History) */}
+          <div className="md:hidden space-y-2.5">
+            {filteredHistory.length === 0 ? (
+              <Card>
+                <div className="p-8 text-center text-sm text-gray-400">
+                  No shift history records found.
+                </div>
+              </Card>
+            ) : (
+              filteredHistory.map((session) => {
+                const start = session.startTime?.toDate ? session.startTime.toDate() : (session.startTime ? new Date(session.startTime) : null);
+                const end = session.endTime?.toDate ? session.endTime.toDate() : (session.endTime ? new Date(session.endTime) : null);
+                const startStr = start
+                  ? start.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + start.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                  : '--';
+                const endStr = end ? end.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
+                let durationStr = '--';
+                if (start && end) {
+                  const diffMins = Math.round((end - start) / 60000);
+                  durationStr = diffMins >= 60 ? `${Math.floor(diffMins / 60)}h ${diffMins % 60}m` : `${diffMins}m`;
+                }
+
+                return (
+                  <Card key={session.id} className="p-3.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-gray-900">Bus {session.busNumber || '--'}</div>
+                        <div className="text-xs text-gray-500 truncate">{session.route || '—'}</div>
+                      </div>
+                      <Badge variant="neutral" className="shrink-0">{session.headcount || 0} riders</Badge>
+                    </div>
+                    <div className="text-xs text-gray-600 grid grid-cols-1 gap-1 pt-2 border-t border-gray-100">
+                      <div className="truncate"><span className="text-gray-400">Driver:</span> {session.driverName || '—'}</div>
+                      <div className="truncate"><span className="text-gray-400">Conductor:</span> {session.conductorName || '—'}</div>
+                      <div>{startStr} – {endStr} <span className="text-gray-400">({durationStr})</span></div>
+                      <div className="text-[11px] text-gray-400 truncate">Logged by: {session.driverEmail || '—'}</div>
+                    </div>
+                  </Card>
+                );
+              })
+            )}
+          </div>
+
+          <Card className="hidden md:block">
             <div className="overflow-x-auto">
               <table className="w-full text-left">
                 <thead>
@@ -479,8 +522,8 @@ export function AdminShifts() {
       {/* ---------------- CONFIGURATION TAB ---------------- */}
       {activeTab === 'settings' && (
         <div className="space-y-4 max-w-3xl">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-gray-900">Campus Shift Configuration</h2>
               <p className="text-xs text-gray-500">Configure standard operating shift slots, operating hours, and active days for buses and routes.</p>
             </div>
@@ -490,6 +533,7 @@ export function AdminShifts() {
               size="sm"
               icon={Plus}
               onClick={handleAddShift}
+              className="w-full sm:w-auto shrink-0"
             >
               Add Shift
             </Button>
@@ -497,9 +541,9 @@ export function AdminShifts() {
 
           <form onSubmit={handleSaveSettings} className="space-y-4">
             {shiftsList.map((shift, idx) => (
-              <Card key={shift.id || idx} className="p-4 border border-gray-200">
-                <div className="flex items-center justify-between pb-3 mb-3 border-b border-gray-100">
-                  <div className="flex items-center gap-3">
+              <Card key={shift.id || idx} className="p-3.5 sm:p-4 border border-gray-200">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-gray-100">
+                  <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                     <label className="flex items-center gap-2 cursor-pointer select-none">
                       <input
                         type="checkbox"
@@ -603,7 +647,7 @@ export function AdminShifts() {
       {activeTab === 'submitted' && (
         <div className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="max-w-xs w-full">
+            <div className="sm:max-w-xs w-full">
               <Input
                 icon={Search}
                 placeholder="Search by student, ID, or bus..."
@@ -617,13 +661,49 @@ export function AdminShifts() {
               icon={Download}
               onClick={handleExportSubmittedBoardingsCsv}
               disabled={filteredSubmitted.length === 0}
-              className="text-xs font-semibold gap-1.5 self-start sm:self-auto"
+              className="text-xs font-semibold gap-1.5 w-full sm:w-auto"
             >
               Export CSV
             </Button>
           </div>
 
-          <Card>
+          {/* Mobile Card List (Submitted Boardings) */}
+          <div className="md:hidden space-y-2.5">
+            {filteredSubmitted.length === 0 ? (
+              <Card>
+                <div className="p-8 text-center text-sm text-gray-400">
+                  No submitted boardings found.
+                </div>
+              </Card>
+            ) : (
+              filteredSubmitted.map((rec) => {
+                const scannedDate = rec.scannedAt ? new Date(rec.scannedAt) : null;
+                const scannedStr = scannedDate ? scannedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--:--';
+                const subTime = rec.submittedAt?.toDate ? rec.submittedAt.toDate() : (rec.submittedAt ? new Date(rec.submittedAt) : null);
+                const subStr = subTime ? subTime.toLocaleDateString() + ' ' + subTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--:--';
+
+                return (
+                  <Card key={rec.id} className="p-3.5 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-gray-900 truncate">{rec.studentName || 'Unknown'}</div>
+                        <div className="text-xs text-gray-400 truncate">ID: {rec.studentId || '—'}</div>
+                      </div>
+                      <Badge variant="primary" className="shrink-0">Bus {rec.busNumber || '—'}</Badge>
+                    </div>
+                    <div className="text-xs text-gray-600 truncate">{rec.routeName || '—'}</div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400 pt-1.5 border-t border-gray-100">
+                      <span>Scanned: {scannedStr}</span>
+                      <span>Submitted: {subStr}</span>
+                    </div>
+                    <div className="text-[11px] text-gray-400 truncate">Driver: {rec.driverEmail || '—'}</div>
+                  </Card>
+                );
+              })
+            )}
+          </div>
+
+          <Card className="hidden md:block">
             <div className="overflow-x-auto">
               <table className="w-full text-left">
                 <thead>
