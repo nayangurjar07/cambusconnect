@@ -1,8 +1,8 @@
 // src/App.jsx
 import React, { useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
-import { TenantProvider } from './contexts/TenantContext';
+import { TenantProvider, useTenant } from './contexts/TenantContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import { AppShell } from './components/layout/AppShell';
 
@@ -46,6 +46,20 @@ import { OwnerLogin } from './pages/owner/OwnerLogin';
 import { OwnerDashboard } from './pages/owner/Dashboard';
 import { OwnerSettings } from './pages/owner/Settings';
 
+function TenantEntryRedirect() {
+  const { tenantSlug } = useParams();
+  const { changeTenant } = useTenant();
+
+  useEffect(() => {
+    if (tenantSlug) {
+      changeTenant(tenantSlug).catch(() => {});
+    }
+  }, [tenantSlug, changeTenant]);
+
+  const slug = encodeURIComponent(String(tenantSlug || 'default').toLowerCase().trim());
+  return <Navigate to={`/login?tenant=${slug}`} replace />;
+}
+
 function NetworkStatusListener() {
   const { showError, showSuccess } = useToast();
 
@@ -73,9 +87,11 @@ export function App() {
           <NetworkStatusListener />
           <BrowserRouter>
             <Routes>
-              {/* Public Routes */}
+              {/* Public & Path-Based Multi-Tenant Routes (Zero-Subdomain Support) */}
               <Route path="/" element={<LandingPage />} />
               <Route path="/login" element={<LoginPage />} />
+              <Route path="/c/:tenantSlug" element={<TenantEntryRedirect />} />
+              <Route path="/c/:tenantSlug/*" element={<TenantEntryRedirect />} />
 
               {/* Student Portal */}
               <Route path="/student" element={<AppShell allowedRole="student" />}>

@@ -73,41 +73,36 @@ export function buildSubdomainUrls(slug) {
   const cleanSlug = sanitizeTenantSlug(slug);
   if (!cleanSlug || cleanSlug === 'default') {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    return { primaryUrl: origin, launchUrl: origin ? `${origin}/login` : '/login', displayHost: 'Root SaaS Partition' };
+    return { primaryUrl: origin, launchUrl: origin ? `${origin}/login` : '/login', displayHost: 'Root Campus Partition' };
   }
 
-  const configuredRoot = (import.meta.env.VITE_ROOT_DOMAINS || 'cambusconnect.in')
-    .split(',')[0]
-    .trim()
-    .toLowerCase();
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://www.cambusconnect.in';
+  const host = typeof window !== 'undefined' ? window.location.host : 'www.cambusconnect.in';
+  const subdomainsEnabled = import.meta.env.VITE_ENABLE_SUBDOMAINS === 'true';
 
-  if (typeof window === 'undefined') {
-    return {
-      primaryUrl: `https://${cleanSlug}.${configuredRoot}`,
-      launchUrl: `https://${cleanSlug}.${configuredRoot}/login`,
-      displayHost: `${cleanSlug}.${configuredRoot}`
-    };
+  if (subdomainsEnabled && typeof window !== 'undefined') {
+    const configuredRoot = (import.meta.env.VITE_ROOT_DOMAINS || 'cambusconnect.in')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const { protocol, hostname, port } = window.location;
+    const portSuffix = port ? `:${port}` : '';
+
+    if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
+      const url = `${protocol}//${cleanSlug}.localhost${portSuffix}`;
+      return { primaryUrl: url, launchUrl: `${url}/login`, displayHost: `${cleanSlug}.localhost${portSuffix}` };
+    }
+    if (hostname === configuredRoot || hostname.endsWith(`.${configuredRoot}`)) {
+      const url = `${protocol}//${cleanSlug}.${configuredRoot}${portSuffix}`;
+      return { primaryUrl: url, launchUrl: `${url}/login`, displayHost: `${cleanSlug}.${configuredRoot}` };
+    }
   }
 
-  const { protocol, hostname, port } = window.location;
-  const portSuffix = port ? `:${port}` : '';
-
-  if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
-    const url = `${protocol}//${cleanSlug}.localhost${portSuffix}`;
-    return { primaryUrl: url, launchUrl: `${url}/login`, displayHost: `${cleanSlug}.localhost${portSuffix}` };
-  }
-
-  if (hostname === configuredRoot || hostname.endsWith(`.${configuredRoot}`)) {
-    const url = `${protocol}//${cleanSlug}.${configuredRoot}${portSuffix}`;
-    return { primaryUrl: url, launchUrl: `${url}/login`, displayHost: `${cleanSlug}.${configuredRoot}` };
-  }
-
-  // Fallback for preview deployments or Android WebView: ?tenant=<slug> works immediately
-  const origin = window.location.origin;
+  // Zero-subdomain path & query routing (works immediately on any domain without wildcard DNS)
   return {
-    primaryUrl: `https://${cleanSlug}.${configuredRoot}`,
+    primaryUrl: `${origin}/c/${encodeURIComponent(cleanSlug)}`,
     launchUrl: `${origin}/login?tenant=${encodeURIComponent(cleanSlug)}`,
-    displayHost: `${cleanSlug}.${configuredRoot}`
+    displayHost: `${host}/c/${cleanSlug}`
   };
 }
 

@@ -158,6 +158,19 @@ export function resolveTenantSubdomain() {
     // ignore malformed URL search params
   }
 
+  // 2. Path-based campus routing (/c/<slug> or /c/<slug>/login) — works without subdomains
+  try {
+    const pathMatch = String(window.location.pathname || '').match(/^\/c\/([a-z0-9-]+)(?:\/|$)/i);
+    if (pathMatch && pathMatch[1]) {
+      const cleanPathSlug = sanitizeTenantSlug(pathMatch[1]);
+      if (cleanPathSlug && !RESERVED_SUBDOMAINS.has(cleanPathSlug)) {
+        return { slug: cleanPathSlug, source: 'query' };
+      }
+    }
+  } catch {
+    // ignore malformed pathname
+  }
+
   // 2. Hostname subdomain parsing (<slug>.cambusconnect.in, <slug>.localhost, custom configured domains)
   const hostname = (window.location.hostname || '').toLowerCase();
   if (!hostname || hostname === 'appassets.androidplatform.net' || hostname === '127.0.0.1') {

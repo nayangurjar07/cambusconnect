@@ -386,7 +386,7 @@ export function OwnerDashboard() {
                   <div className="p-2.5 bg-gray-50 rounded-lg space-y-1.5 text-xs text-gray-600 mb-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-gray-400 flex items-center gap-1 shrink-0">
-                        <Globe className="w-3.5 h-3.5" /> Subdomain:
+                        <Globe className="w-3.5 h-3.5" /> Portal URL:
                       </span>
                       <div className="flex items-center gap-1.5 min-w-0">
                         <code className="font-mono text-gray-800 truncate">{urls.displayHost}</code>
@@ -580,7 +580,7 @@ export function OwnerDashboard() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <Input
-                  label="Subdomain Slug"
+                  label="Campus Code / Portal Slug"
                   placeholder="e.g. pimr"
                   value={formData.slug}
                   onChange={(e) => {
