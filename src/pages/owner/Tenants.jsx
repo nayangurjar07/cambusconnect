@@ -95,6 +95,9 @@ export function OwnerTenants() {
   // Manage Campus Admins Modal
   const [adminModalTenant, setAdminModalTenant] = useState(null);
   const [tenantAdmins, setTenantAdmins] = useState([]);
+  const [adminActionTab, setAdminActionTab] = useState('connect'); // 'connect' | 'create'
+  const [connectMethod, setConnectMethod] = useState('import'); // 'import' | 'email'
+  const [createdAdminReceipt, setCreatedAdminReceipt] = useState(null);
   const [newAdminForm, setNewAdminForm] = useState({
     name: '',
     email: '',
@@ -147,7 +150,11 @@ export function OwnerTenants() {
   };
 
   const openAdminsModal = (t) => {
+    const hasAdmins = Array.isArray(t?.adminEmails) && t.adminEmails.length > 0;
     setAdminModalTenant(t);
+    setAdminActionTab(hasAdmins ? 'create' : 'connect');
+    setConnectMethod('import');
+    setCreatedAdminReceipt(null);
     setSyncAdminEmail('');
     setSyncAdminPassword('');
     setShowSyncPassword(false);
@@ -262,21 +269,36 @@ export function OwnerTenants() {
     }
   };
 
-  const handleAddCampusAdmin = async (e) => {
+  const handleAddCampusAdmin = async (e, linkExistingOverride = null) => {
     e.preventDefault();
     if (!adminModalTenant) return;
+    const isLink = linkExistingOverride !== null ? linkExistingOverride : Boolean(newAdminForm.linkExisting);
     setAddingAdmin(true);
+    setCreatedAdminReceipt(null);
     try {
-      const created = await establishTenantAdmin(adminModalTenant.id, newAdminForm, user?.email);
-      showSuccess(`Campus Admin ${created.email} established for ${adminModalTenant.shortName || adminModalTenant.id}.`);
+      const payload = { ...newAdminForm, linkExisting: isLink };
+      const created = await establishTenantAdmin(adminModalTenant.id, payload, user?.email);
+      showSuccess(
+        isLink
+          ? `Linked existing admin ${created.email} to ${adminModalTenant.shortName || adminModalTenant.id}.`
+          : `Created new admin ${created.email} for ${adminModalTenant.shortName || adminModalTenant.id}.`
+      );
+      if (!isLink) {
+        setCreatedAdminReceipt({
+          name: created.name,
+          email: created.email,
+          password: newAdminForm.password,
+          campus: adminModalTenant.branding?.shortName || adminModalTenant.shortName || adminModalTenant.id
+        });
+      }
       setNewAdminForm({
         name: '',
         email: '',
         password: generateSecurePassword(12),
-        linkExisting: false
+        linkExisting: isLink
       });
     } catch (err) {
-      showError(err.message || 'Failed establishing campus admin.');
+      showError(err.message || 'Failed adding campus admin.');
     } finally {
       setAddingAdmin(false);
     }
@@ -985,22 +1007,23 @@ export function OwnerTenants() {
         </form>
       </Modal>
 
-      {/* MODAL 3: Establish & Manage Campus Admins */}
+      {/* MODAL 3: Simple, Plain-English Campus Admins Manager */}
       <Modal
         isOpen={Boolean(adminModalTenant)}
         onClose={() => setAdminModalTenant(null)}
-        title={`Campus Admins — ${adminModalTenant?.branding?.shortName || adminModalTenant?.id || ''}`}
-        subtitle="Add, verify, or revoke Campus Administrators restricted to this institute Firebase"
+        title={`Campus Admins — ${adminModalTenant?.branding?.shortName || adminModalTenant?.shortName || adminModalTenant?.id || ''}`}
+        subtitle="See who manages this institute, or connect / create an admin account"
         size="lg"
       >
         <div className="space-y-5">
+          {/* 1. Current Admins List */}
           <div className="space-y-2">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-              Assigned Administrators ({tenantAdmins.length})
+              Current Admins ({tenantAdmins.length})
             </h4>
             {tenantAdmins.length === 0 ? (
-              <p className="text-xs text-slate-500 p-3 bg-slate-50 rounded-xl border border-slate-200">
-                No administrators recorded in Owner Control Plane for this institute yet. Add or link an existing admin below.
+              <p className="text-xs text-slate-600 p-3.5 bg-slate-50 rounded-xl border border-slate-200 leading-relaxed">
+                No admins are connected to this institute yet. Choose <strong>Connect Existing Admin</strong> below if an admin account already exists, or <strong>Create New Admin</strong> to make a new one.
               </p>
             ) : (
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
@@ -1014,7 +1037,7 @@ export function OwnerTenants() {
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <Badge variant={isActive ? 'success' : 'danger'}>
-                          {isActive ? 'Active Admin' : 'Revoked'}
+                          {isActive ? 'Active' : 'Revoked'}
                         </Badge>
                         <Button
                           variant={isActive ? 'outline' : 'secondary'}
@@ -1038,146 +1061,273 @@ export function OwnerTenants() {
             )}
           </div>
 
-          <form onSubmit={handleSyncAdmins} autoComplete="off" className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                Import Existing Admins from Campus Firebase
-              </h4>
+          {/* 2. Clear 2-Tab Mode Switcher */}
+          <div className="border-t border-slate-200 pt-4 space-y-4">
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminActionTab('connect');
+                  setCreatedAdminReceipt(null);
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  adminActionTab === 'connect'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Connect Existing Admin
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminActionTab('create');
+                  setCreatedAdminReceipt(null);
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  adminActionTab === 'create'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                + Create New Admin
+              </button>
             </div>
-            <p className="text-[11px] text-slate-500">
-              Sign in once with an existing Campus Admin credential for this institute (never your Platform Owner login) to import all admins dynamically.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <Input
-                label="Campus Admin Email"
-                type="text"
-                inputMode="email"
-                name="campus-sync-admin-email"
-                autoComplete="off"
-                data-lpignore="true"
-                data-1p-ignore="true"
-                placeholder={
-                  Array.isArray(adminModalTenant?.emailDomains) && adminModalTenant.emailDomains[0]
-                    ? `admin@${adminModalTenant.emailDomains[0]}`
-                    : 'admin@campus.edu'
-                }
-                value={syncAdminEmail}
-                onChange={(e) => setSyncAdminEmail(e.target.value)}
-                required
-              />
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Campus Admin Password
-                </label>
-                <div className="relative flex items-center">
-                  <input
-                    type={showSyncPassword ? 'text' : 'password'}
-                    name="campus-sync-admin-secret"
-                    autoComplete="new-password"
-                    data-lpignore="true"
-                    data-1p-ignore="true"
-                    placeholder="Enter campus admin password"
-                    value={syncAdminPassword}
-                    onChange={(e) => setSyncAdminPassword(e.target.value)}
-                    className="w-full text-base sm:text-sm bg-white/70 border border-slate-200 text-slate-900 shadow-[0_1px_4px_rgba(0,0,0,0.04)] rounded-xl py-2.5 pl-4 pr-10 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 focus:bg-white"
+
+            {adminActionTab === 'connect' ? (
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-slate-600">
+                    Already have an admin account created for this institute? Pick how you want to add them:
+                  </p>
+                  <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setConnectMethod('import')}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer transition-all ${
+                        connectMethod === 'import' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
+                      }`}
+                    >
+                      Auto-Import (Sign In)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConnectMethod('email')}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer transition-all ${
+                        connectMethod === 'email' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'
+                      }`}
+                    >
+                      Add by Email Only
+                    </button>
+                  </div>
+                </div>
+
+                {connectMethod === 'import' ? (
+                  <form onSubmit={handleSyncAdmins} autoComplete="off" className="space-y-3">
+                    <p className="text-[11px] text-slate-500 bg-white px-3 py-2 rounded-lg border border-slate-200/80">
+                      Sign in once with <strong>that institute&apos;s own Admin email &amp; password</strong> (for example{' '}
+                      <code className="font-mono text-slate-700">
+                        {Array.isArray(adminModalTenant?.emailDomains) && adminModalTenant.emailDomains[0]
+                          ? `admin@${adminModalTenant.emailDomains[0]}`
+                          : 'admin@campus.edu'}
+                      </code>
+                      , not your Owner login) to pull in all existing admins automatically.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <Input
+                        label="Institute Admin Email"
+                        type="text"
+                        inputMode="email"
+                        name="no-autofill-campus-email"
+                        autoComplete="off"
+                        readOnly
+                        onFocus={(e) => e.currentTarget.removeAttribute('readonly')}
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        placeholder={
+                          Array.isArray(adminModalTenant?.emailDomains) && adminModalTenant.emailDomains[0]
+                            ? `admin@${adminModalTenant.emailDomains[0]}`
+                            : 'admin@campus.edu'
+                        }
+                        value={syncAdminEmail}
+                        onChange={(e) => setSyncAdminEmail(e.target.value)}
+                        required
+                      />
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          Institute Admin Password
+                        </label>
+                        <div className="relative flex items-center">
+                          <input
+                            type={showSyncPassword ? 'text' : 'password'}
+                            name="no-autofill-campus-pass"
+                            autoComplete="new-password"
+                            readOnly
+                            onFocus={(e) => e.currentTarget.removeAttribute('readonly')}
+                            data-lpignore="true"
+                            data-1p-ignore="true"
+                            placeholder="Enter institute admin password"
+                            value={syncAdminPassword}
+                            onChange={(e) => setSyncAdminPassword(e.target.value)}
+                            className="w-full text-base sm:text-sm bg-white border border-slate-200 text-slate-900 shadow-[0_1px_4px_rgba(0,0,0,0.04)] rounded-xl py-2.5 pl-4 pr-10 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
+                            required
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowSyncPassword((v) => !v)}
+                            className="absolute right-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                            aria-label={showSyncPassword ? 'Hide password' : 'Show password'}
+                          >
+                            {showSyncPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex justify-end gap-2 pt-1">
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setAdminModalTenant(null)}>
+                        Close
+                      </Button>
+                      <Button type="submit" variant="primary" size="sm" icon={RefreshCw} isLoading={syncingAdmins}>
+                        Import Admins
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <form onSubmit={(e) => handleAddCampusAdmin(e, true)} autoComplete="off" className="space-y-3">
+                    <p className="text-[11px] text-slate-500 bg-white px-3 py-2 rounded-lg border border-slate-200/80">
+                      Quickly add an existing admin email to this list without entering their password (their existing login password stays unchanged).
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <Input
+                        label="Admin Full Name"
+                        name="no-autofill-link-name"
+                        autoComplete="off"
+                        placeholder="e.g. IIST Admin"
+                        value={newAdminForm.name}
+                        onChange={(e) => setNewAdminForm({ ...newAdminForm, name: e.target.value })}
+                        required
+                      />
+                      <Input
+                        label="Existing Admin Email"
+                        type="text"
+                        inputMode="email"
+                        name="no-autofill-link-email"
+                        autoComplete="off"
+                        data-lpignore="true"
+                        placeholder={
+                          Array.isArray(adminModalTenant?.emailDomains) && adminModalTenant.emailDomains[0]
+                            ? `admin@${adminModalTenant.emailDomains[0]}`
+                            : 'admin@campus.edu'
+                        }
+                        value={newAdminForm.email}
+                        onChange={(e) => setNewAdminForm({ ...newAdminForm, email: e.target.value })}
+                        required
+                      />
+                    </div>
+                    <div className="flex justify-end gap-2 pt-1">
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setAdminModalTenant(null)}>
+                        Close
+                      </Button>
+                      <Button type="submit" variant="primary" size="sm" icon={UserCheck} isLoading={addingAdmin}>
+                        Link Existing Admin
+                      </Button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            ) : (
+              <form onSubmit={(e) => handleAddCampusAdmin(e, false)} autoComplete="off" className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
+                <p className="text-xs text-slate-600">
+                  Creates a brand-new login for a transport manager at this institute and generates a temporary password you can share with them.
+                </p>
+
+                {createdAdminReceipt && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-1.5">
+                    <div className="font-bold text-emerald-800 flex items-center justify-between gap-2">
+                      <span>New Admin Ready ({createdAdminReceipt.campus})</span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        icon={Copy}
+                        onClick={() =>
+                          copyText(
+                            'new-admin-receipt',
+                            `Campus: ${createdAdminReceipt.campus}\nAdmin Email: ${createdAdminReceipt.email}\nTemporary Password: ${createdAdminReceipt.password}`
+                          )
+                        }
+                      >
+                        Copy Login
+                      </Button>
+                    </div>
+                    <div className="text-emerald-900 font-mono">
+                      {createdAdminReceipt.email} · {createdAdminReceipt.password}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input
+                    label="Full Name"
+                    name="no-autofill-create-name"
+                    autoComplete="off"
+                    placeholder="e.g. Transport Manager"
+                    value={newAdminForm.name}
+                    onChange={(e) => setNewAdminForm({ ...newAdminForm, name: e.target.value })}
                     required
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowSyncPassword((v) => !v)}
-                    className="absolute right-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    aria-label={showSyncPassword ? 'Hide password' : 'Show password'}
-                  >
-                    {showSyncPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+                  <Input
+                    label="Work Email"
+                    type="text"
+                    inputMode="email"
+                    name="no-autofill-create-email"
+                    autoComplete="off"
+                    data-lpignore="true"
+                    placeholder={
+                      Array.isArray(adminModalTenant?.emailDomains) && adminModalTenant.emailDomains[0]
+                        ? `manager@${adminModalTenant.emailDomains[0]}`
+                        : 'manager@campus.edu'
+                    }
+                    value={newAdminForm.email}
+                    onChange={(e) => setNewAdminForm({ ...newAdminForm, email: e.target.value })}
+                    required
+                  />
                 </div>
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <Button type="submit" variant="outline" size="sm" icon={RefreshCw} isLoading={syncingAdmins}>
-                Sync Admins from Campus
-              </Button>
-            </div>
-          </form>
 
-          <form onSubmit={handleAddCampusAdmin} autoComplete="off" className="pt-4 border-t border-slate-200 space-y-3">
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                Establish Campus Admin
-              </h4>
-              <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={newAdminForm.linkExisting}
-                  onChange={(e) => setNewAdminForm({ ...newAdminForm, linkExisting: e.target.checked })}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                Link existing Auth account
-              </label>
-            </div>
+                <div className="flex items-end gap-2">
+                  <Input
+                    label="Temporary Password (share with new admin)"
+                    type="text"
+                    name="no-autofill-create-pass"
+                    autoComplete="off"
+                    value={newAdminForm.password}
+                    onChange={(e) => setNewAdminForm({ ...newAdminForm, password: e.target.value })}
+                    className="flex-1"
+                    required
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    icon={KeyRound}
+                    onClick={() => setNewAdminForm({ ...newAdminForm, password: generateSecurePassword(12) })}
+                    className="h-[42px] shrink-0"
+                  >
+                    Generate
+                  </Button>
+                </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Input
-                label="Full Name"
-                name="campus-establish-name"
-                autoComplete="off"
-                placeholder="e.g. Fleet Manager"
-                value={newAdminForm.name}
-                onChange={(e) => setNewAdminForm({ ...newAdminForm, name: e.target.value })}
-                required
-              />
-              <Input
-                label="Admin Email"
-                type="text"
-                inputMode="email"
-                name="campus-establish-email"
-                autoComplete="off"
-                data-lpignore="true"
-                placeholder={
-                  Array.isArray(adminModalTenant?.emailDomains) && adminModalTenant.emailDomains[0]
-                    ? `manager@${adminModalTenant.emailDomains[0]}`
-                    : 'e.g. manager@campus.edu'
-                }
-                value={newAdminForm.email}
-                onChange={(e) => setNewAdminForm({ ...newAdminForm, email: e.target.value })}
-                required
-              />
-            </div>
-
-            {!newAdminForm.linkExisting && (
-              <div className="flex items-end gap-2">
-                <Input
-                  label="Temporary Password"
-                  type="text"
-                  name="campus-establish-password"
-                  autoComplete="off"
-                  value={newAdminForm.password}
-                  onChange={(e) => setNewAdminForm({ ...newAdminForm, password: e.target.value })}
-                  className="flex-1"
-                  required
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  icon={KeyRound}
-                  onClick={() => setNewAdminForm({ ...newAdminForm, password: generateSecurePassword(12) })}
-                  className="h-[42px] shrink-0"
-                >
-                  Generate
-                </Button>
-              </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setAdminModalTenant(null)}>
+                    Close
+                  </Button>
+                  <Button type="submit" variant="primary" size="sm" icon={UserPlus} isLoading={addingAdmin}>
+                    Create New Admin
+                  </Button>
+                </div>
+              </form>
             )}
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" size="sm" onClick={() => setAdminModalTenant(null)}>
-                Close
-              </Button>
-              <Button type="submit" variant="primary" size="sm" icon={UserPlus} isLoading={addingAdmin}>
-                Establish Admin
-              </Button>
-            </div>
-          </form>
+          </div>
         </div>
       </Modal>
 
