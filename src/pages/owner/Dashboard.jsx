@@ -954,21 +954,21 @@ export function OwnerDashboard() {
         }
         title={
           confirmState?.type === 'tenant-status'
-            ? confirmState.nextStatus === 'suspended'
-              ? `Suspend ${confirmState.tenant.shortName}?`
-              : `Reactivate ${confirmState.tenant.shortName}?`
+            ? confirmState?.nextStatus === 'suspended'
+              ? `Suspend ${confirmState?.tenant?.shortName || ''}?`
+              : `Reactivate ${confirmState?.tenant?.shortName || ''}?`
             : confirmState?.active === false
             ? `Revoke Admin Access?`
             : `Restore Admin Access?`
         }
         message={
           confirmState?.type === 'tenant-status'
-            ? confirmState.nextStatus === 'suspended'
-              ? `Students, drivers, and admins on "${confirmState.tenant.id}" will be blocked from signing in until reactivated.`
-              : `This restores portal login and live operations for "${confirmState.tenant.id}".`
+            ? confirmState?.nextStatus === 'suspended'
+              ? `Students, drivers, and admins on "${confirmState?.tenant?.id || ''}" will be blocked from signing in until reactivated.`
+              : `This restores portal login and live operations for "${confirmState?.tenant?.id || ''}".`
             : confirmState?.active === false
-            ? `This immediately terminates administrative privileges for ${confirmState.admin?.email}.`
-            : `This restores campus administrative access for ${confirmState.admin?.email}.`
+            ? `This immediately terminates administrative privileges for ${confirmState?.admin?.email || ''}.`
+            : `This restores campus administrative access for ${confirmState?.admin?.email || ''}.`
         }
         confirmText={
           confirmState?.nextStatus === 'suspended' || confirmState?.active === false ? 'Confirm & Revoke' : 'Confirm'

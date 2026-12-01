@@ -70,8 +70,10 @@ export function OwnerLogin() {
       navigate('/owner/dashboard', { replace: true });
     } catch (err) {
       let msg = err.message || 'Owner authentication failed.';
-      if (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password') {
-        msg = 'Incorrect password for Owner account.';
+      if (err.code === 'auth/operation-not-allowed') {
+        msg = 'Email/Password sign-in is not enabled in cambus-owner-114af Firebase Console (Authentication -> Sign-in method).';
+      } else if (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password') {
+        msg = 'Incorrect email or password for Owner account.';
       } else if (err.code === 'auth/user-not-found') {
         msg = 'No Owner account found in the Owner Control-Plane Firebase.';
       }
