@@ -6,6 +6,7 @@ import {
   applyRateLimit,
   getFirebaseServerEnv,
   normalizeTenantSlug,
+  isRootCollectionTenant,
   verifyFirebaseToken,
   getAuthorizedUserProfile
 } from './_security.js';
@@ -119,10 +120,9 @@ export default async function handler(req, res) {
     const apiKeyEncrypted = encrypt(apiKey, encryptionKey);
     const clientSecretEncrypted = encrypt(clientSecret, encryptionKey);
 
-    const docPath =
-      targetProjectId === defaultProjectId && tenantSlug !== 'default'
-        ? `tenants/${encodeURIComponent(tenantSlug)}/settings/tracking`
-        : 'settings/tracking';
+    const docPath = isRootCollectionTenant(targetProjectId, tenantSlug)
+      ? 'settings/tracking'
+      : `tenants/${encodeURIComponent(tenantSlug)}/settings/tracking`;
 
     const patchUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(targetProjectId)}/databases/(default)/documents/${docPath}`;
     const patchRes = await fetch(patchUrl, {

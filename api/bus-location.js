@@ -8,6 +8,8 @@ import {
   sanitizeDocId,
   sanitizeTrackerId,
   normalizeTenantSlug,
+  getPrimaryTenantSlug,
+  isRootCollectionTenant,
   parseFirestoreFields,
   verifyFirebaseToken,
   getAuthorizedUserProfile,
@@ -207,7 +209,13 @@ export default async function handler(req, res) {
     const busDoc = await busRes.json();
     const busFields = parseFirestoreFields(busDoc.fields);
     const busTenant = normalizeTenantSlug(busFields.tenantId) || effectiveTenant;
-    if (!isPlatformOwner && busTenant !== effectiveTenant) {
+    const primarySlug = getPrimaryTenantSlug();
+    const tenantMatches =
+      busTenant === effectiveTenant ||
+      (projectId === defaultProjectId &&
+        ['default', primarySlug].includes(busTenant) &&
+        ['default', primarySlug].includes(effectiveTenant));
+    if (!isPlatformOwner && !tenantMatches) {
       return res.status(403).json({ error: 'Cross-tenant bus telemetry update forbidden' });
     }
     if (!isStaffAssignedToBus(userProfile, busFields, targetKey)) {
@@ -392,7 +400,13 @@ export default async function handler(req, res) {
     const busFields = busRes.ok ? parseFirestoreFields((await busRes.json()).fields) : null;
     if (busFields) {
       const busTenant = normalizeTenantSlug(busFields.tenantId) || effectiveTenant;
-      if (!isPlatformOwner && busTenant !== effectiveTenant) {
+      const primarySlug = getPrimaryTenantSlug();
+      const tenantMatches =
+        busTenant === effectiveTenant ||
+        (projectId === defaultProjectId &&
+          ['default', primarySlug].includes(busTenant) &&
+          ['default', primarySlug].includes(effectiveTenant));
+      if (!isPlatformOwner && !tenantMatches) {
         return res.status(403).json({ error: 'Access denied for bus outside campus partition' });
       }
     }
@@ -467,10 +481,9 @@ export default async function handler(req, res) {
     let mmiClientSecret = (process.env.MAPMYINDIA_CLIENT_SECRET || '').trim();
 
     if (['admin', 'owner', 'superadmin'].includes(userProfile.role)) {
-      const settingsPath =
-        projectId === defaultProjectId && effectiveTenant !== 'default'
-          ? `tenants/${encodeURIComponent(effectiveTenant)}/settings/tracking`
-          : 'settings/tracking';
+      const settingsPath = isRootCollectionTenant(projectId, effectiveTenant)
+        ? 'settings/tracking'
+        : `tenants/${encodeURIComponent(effectiveTenant)}/settings/tracking`;
       const settingsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/${settingsPath}`;
       const settingsRes = await fetch(settingsUrl, { headers: { 'Authorization': `Bearer ${idToken}` } });
       if (settingsRes.ok) {

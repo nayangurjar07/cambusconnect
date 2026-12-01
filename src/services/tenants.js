@@ -14,6 +14,7 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  deleteDoc,
   query,
   where,
   onSnapshot,
@@ -21,7 +22,8 @@ import {
   arrayUnion,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
-  sanitizeTenantSlug
+  sanitizeTenantSlug,
+  PRIMARY_TENANT_SLUG
 } from '../config/firebase';
 
 function requireOwnerDb() {
@@ -47,8 +49,8 @@ function sanitizeCampusFirebaseInput(raw = {}) {
 }
 
 export const DEFAULT_SAAS_BRANDING = {
-  name: 'Cambus Connect',
-  shortName: 'Cambus',
+  name: String(import.meta.env.VITE_DEFAULT_TENANT_NAME || '').trim() || 'Cambus Connect',
+  shortName: String(import.meta.env.VITE_DEFAULT_TENANT_SHORT_NAME || '').trim() || 'Cambus',
   logoUrl: '',
   colors: {
     primary: '#2563eb',
@@ -57,6 +59,25 @@ export const DEFAULT_SAAS_BRANDING = {
     text: '#0f172a'
   }
 };
+
+export function getPrimaryEnvMetadata() {
+  const slug = PRIMARY_TENANT_SLUG !== 'default' ? PRIMARY_TENANT_SLUG : 'default';
+  const envDomain = String(import.meta.env.VITE_DEFAULT_TENANT_DOMAIN || '').trim().toLowerCase();
+  const inferredShort =
+    String(import.meta.env.VITE_DEFAULT_TENANT_SHORT_NAME || '').trim().toUpperCase() ||
+    (slug !== 'default' ? slug.toUpperCase() : '') ||
+    (envDomain ? envDomain.split('.')[0].slice(0, 12).toUpperCase() : '') ||
+    defaultCampusFirebaseConfig.projectId.split('-')[0].toUpperCase();
+  const displayName =
+    String(import.meta.env.VITE_DEFAULT_TENANT_NAME || '').trim() ||
+    (envDomain ? `${inferredShort} (${envDomain})` : defaultCampusFirebaseConfig.projectId);
+  return {
+    slug,
+    shortName: inferredShort || 'CAMPUS',
+    name: displayName,
+    emailDomains: envDomain ? [envDomain] : []
+  };
+}
 
 const RESERVED_SLUGS = new Set([
   'www', 'app', 'portal', 'api', 'admin', 'owner', 'login', 'static', 'cdn', 'mail', 'assets', 'default'
@@ -111,20 +132,46 @@ export function buildSubdomainUrls(slug) {
 export async function getTenantConfig(slug) {
   const cleanSlug = sanitizeTenantSlug(slug);
   if (!cleanSlug) return null;
-  if (cleanSlug === 'default') {
+  const isPrimarySlug = cleanSlug === 'default' || cleanSlug === PRIMARY_TENANT_SLUG;
+
+  if (isOwnerFirebaseConfigured && ownerDb) {
     try {
-      const snap = await getDoc(doc(db, 'tenants', 'default'));
-      if (snap.exists()) return { id: 'default', ...snap.data() };
-      const profileSnap = await getDoc(doc(db, 'settings', 'campusProfile'));
-      if (profileSnap.exists()) return { id: 'default', ...profileSnap.data() };
+      const targetId = cleanSlug === 'default' ? PRIMARY_TENANT_SLUG : cleanSlug;
+      const snap = await getDoc(doc(ownerDb, 'tenants', targetId));
+      if (snap.exists()) return { id: snap.id, ...snap.data() };
+      if (isPrimarySlug && targetId !== 'default') {
+        const legacySnap = await getDoc(doc(ownerDb, 'tenants', 'default'));
+        if (legacySnap.exists()) return { id: targetId, ...legacySnap.data() };
+      }
     } catch {
-      // ignore if pre-login default profile unavailable
+      // fall through to campus profile
     }
-    return null;
   }
-  if (!isOwnerFirebaseConfigured || !ownerDb) return null;
-  const snap = await getDoc(doc(ownerDb, 'tenants', cleanSlug));
-  return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+
+  if (isPrimarySlug) {
+    try {
+      const profileSnap = await getDoc(doc(db, 'settings', 'campusProfile'));
+      if (profileSnap.exists()) return { id: cleanSlug, ...profileSnap.data() };
+    } catch {
+      // ignore if pre-login profile requires auth
+    }
+    const meta = getPrimaryEnvMetadata();
+    return {
+      id: meta.slug,
+      slug: meta.slug,
+      name: meta.name,
+      shortName: meta.shortName,
+      emailDomains: meta.emailDomains,
+      status: 'active',
+      branding: {
+        name: meta.name,
+        shortName: meta.shortName,
+        logoUrl: '',
+        colors: { ...DEFAULT_SAAS_BRANDING.colors }
+      }
+    };
+  }
+  return null;
 }
 
 export function subscribeToTenantConfig(slug, onUpdate, onError) {
@@ -134,20 +181,66 @@ export function subscribeToTenantConfig(slug, onUpdate, onError) {
     return () => {};
   }
 
-  if (cleanSlug !== 'default' && (!isOwnerFirebaseConfigured || !ownerDb)) {
+  const isPrimarySlug = cleanSlug === 'default' || cleanSlug === PRIMARY_TENANT_SLUG;
+
+  if (!isPrimarySlug && (!isOwnerFirebaseConfigured || !ownerDb)) {
     onUpdate({ id: cleanSlug, exists: false });
     return () => {};
   }
 
-  const targetDb = cleanSlug === 'default' ? db : ownerDb;
-  const ref = cleanSlug === 'default' ? doc(targetDb, 'tenants', 'default') : doc(targetDb, 'tenants', cleanSlug);
+  if (!isOwnerFirebaseConfigured || !ownerDb) {
+    const meta = getPrimaryEnvMetadata();
+    onUpdate({
+      id: meta.slug,
+      slug: meta.slug,
+      exists: true,
+      status: 'active',
+      name: meta.name,
+      shortName: meta.shortName,
+      emailDomains: meta.emailDomains,
+      branding: DEFAULT_SAAS_BRANDING
+    });
+    return () => {};
+  }
+
+  const targetOwnerId = cleanSlug === 'default' ? PRIMARY_TENANT_SLUG : cleanSlug;
+  const ref = doc(ownerDb, 'tenants', targetOwnerId);
   return onSnapshot(
     ref,
-    (snap) => {
+    async (snap) => {
       if (snap.exists()) {
         onUpdate({ id: snap.id, exists: true, ...snap.data() });
-      } else if (cleanSlug === 'default') {
-        onUpdate({ id: 'default', exists: false, status: 'active', branding: DEFAULT_SAAS_BRANDING });
+        return;
+      }
+      if (isPrimarySlug) {
+        if (targetOwnerId !== 'default') {
+          try {
+            const legacySnap = await getDoc(doc(ownerDb, 'tenants', 'default'));
+            if (legacySnap.exists()) {
+              onUpdate({ id: targetOwnerId, exists: true, ...legacySnap.data() });
+              return;
+            }
+          } catch {
+            // fallback to env primary metadata
+          }
+        }
+        const meta = getPrimaryEnvMetadata();
+        onUpdate({
+          id: meta.slug,
+          slug: meta.slug,
+          exists: true,
+          status: 'active',
+          name: meta.name,
+          shortName: meta.shortName,
+          emailDomains: meta.emailDomains,
+          firebaseConfig: defaultCampusFirebaseConfig,
+          branding: {
+            name: meta.name,
+            shortName: meta.shortName,
+            logoUrl: '',
+            colors: { ...DEFAULT_SAAS_BRANDING.colors }
+          }
+        });
       } else {
         onUpdate({ id: cleanSlug, exists: false });
       }
@@ -354,33 +447,17 @@ export async function ensureExistingPrimaryTenantSynced(ownerEmail = '') {
   if (!isValidCampusFirebaseConfig(defaultCampusFirebaseConfig)) return false;
 
   const snap = await getDocs(collection(ownerDb, 'tenants'));
-  const existingProjects = new Set(
-    snap.docs.map((d) => String(d.data()?.firebaseConfig?.projectId || '').trim().toLowerCase()).filter(Boolean)
-  );
   const primaryPid = String(defaultCampusFirebaseConfig.projectId || '').trim().toLowerCase();
-  if (primaryPid && existingProjects.has(primaryPid)) {
-    return false;
-  }
-
-  const envSlug = sanitizeTenantSlug(import.meta.env.VITE_DEFAULT_TENANT_ID) || 'default';
-  const existingById = snap.docs.some((d) => d.id === envSlug);
-  if (existingById) return false;
-
-  const envDomain = String(import.meta.env.VITE_DEFAULT_TENANT_DOMAIN || '').trim().toLowerCase();
-  const inferredShort = envDomain
-    ? envDomain.split('.')[0].slice(0, 12).toUpperCase()
-    : defaultCampusFirebaseConfig.projectId.split('-')[0].toUpperCase();
-  const displayName = String(import.meta.env.VITE_DEFAULT_TENANT_NAME || '').trim() ||
-    (envDomain ? `${inferredShort} (${envDomain})` : defaultCampusFirebaseConfig.projectId);
+  const meta = getPrimaryEnvMetadata();
+  const targetSlug = meta.slug || 'default';
 
   let branding = {
-    name: displayName,
-    shortName: inferredShort || 'CAMPUS',
+    name: meta.name,
+    shortName: meta.shortName,
     logoUrl: '',
     colors: { ...DEFAULT_SAAS_BRANDING.colors }
   };
-  let status = 'active';
-  let emailDomains = envDomain ? [envDomain] : [];
+  let emailDomains = [...meta.emailDomains];
 
   try {
     const profileSnap = await getDoc(doc(db, 'settings', 'campusProfile'));
@@ -395,17 +472,109 @@ export async function ensureExistingPrimaryTenantSynced(ownerEmail = '') {
     // Primary campus rules require campus auth; env-sourced defaults remain clean
   }
 
+  const existingMatchingDoc = snap.docs.find(
+    (d) => String(d.data()?.firebaseConfig?.projectId || '').trim().toLowerCase() === primaryPid
+  );
+  const existingTargetDoc = snap.docs.find((d) => d.id === targetSlug);
+
+  // Migrate legacy 'default' placeholder record to canonical primary slug (e.g. 'iist')
+  if (existingMatchingDoc && existingMatchingDoc.id === 'default' && targetSlug !== 'default' && !existingTargetDoc) {
+    const oldData = existingMatchingDoc.data() || {};
+    const isStalePlaceholderName = !oldData.name || oldData.name === defaultCampusFirebaseConfig.projectId;
+    const isStaleShort = !oldData.shortName || oldData.shortName === 'CAMBUS';
+    const nextName = isStalePlaceholderName ? branding.name : oldData.name;
+    const nextShort = isStaleShort ? branding.shortName : oldData.shortName;
+    const nextDomains =
+      Array.isArray(oldData.emailDomains) && oldData.emailDomains.length > 0 ? oldData.emailDomains : emailDomains;
+
+    await setDoc(
+      doc(ownerDb, 'tenants', targetSlug),
+      {
+        ...oldData,
+        id: targetSlug,
+        slug: targetSlug,
+        subdomain: targetSlug,
+        name: nextName,
+        shortName: nextShort,
+        emailDomains: nextDomains,
+        isPrimaryDefault: true,
+        firebaseConfig: defaultCampusFirebaseConfig,
+        branding: {
+          ...(oldData.branding || {}),
+          name: nextName,
+          shortName: nextShort,
+          colors: oldData.branding?.colors || branding.colors
+        },
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+
+    // Preserve any admin docs previously placed under tenants/default/admins
+    try {
+      const legacyAdmins = await getDocs(collection(ownerDb, 'tenants', 'default', 'admins'));
+      for (const admDoc of legacyAdmins.docs) {
+        await setDoc(
+          doc(ownerDb, 'tenants', targetSlug, 'admins', admDoc.id),
+          { ...admDoc.data(), tenantId: targetSlug, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+      }
+    } catch {
+      // ignore if empty
+    }
+
+    await deleteDoc(doc(ownerDb, 'tenants', 'default')).catch(() => {});
+    return true;
+  }
+
+  if (existingTargetDoc) {
+    const cur = existingTargetDoc.data() || {};
+    const needsHeal =
+      cur.name === defaultCampusFirebaseConfig.projectId ||
+      cur.shortName === 'CAMBUS' ||
+      !Array.isArray(cur.emailDomains) ||
+      cur.emailDomains.length === 0;
+
+    if (!needsHeal) return false;
+
+    const healedName =
+      !cur.name || cur.name === defaultCampusFirebaseConfig.projectId ? branding.name : cur.name;
+    const healedShort = !cur.shortName || cur.shortName === 'CAMBUS' ? branding.shortName : cur.shortName;
+    const healedDomains =
+      Array.isArray(cur.emailDomains) && cur.emailDomains.length > 0 ? cur.emailDomains : emailDomains;
+
+    await updateDoc(doc(ownerDb, 'tenants', targetSlug), {
+      name: healedName,
+      shortName: healedShort,
+      emailDomains: healedDomains,
+      isPrimaryDefault: true,
+      branding: {
+        ...(cur.branding || {}),
+        name: healedName,
+        shortName: healedShort,
+        colors: cur.branding?.colors || branding.colors
+      },
+      updatedAt: serverTimestamp()
+    });
+    return true;
+  }
+
+  if (existingMatchingDoc) {
+    return false;
+  }
+
   await setDoc(
-    doc(ownerDb, 'tenants', envSlug),
+    doc(ownerDb, 'tenants', targetSlug),
     {
-      id: envSlug,
-      slug: envSlug,
-      subdomain: envSlug,
+      id: targetSlug,
+      slug: targetSlug,
+      subdomain: targetSlug,
       name: branding.name,
       shortName: branding.shortName,
       emailDomains,
       customDomain: '',
-      status,
+      status: 'active',
       isPrimaryDefault: true,
       firebaseConfig: defaultCampusFirebaseConfig,
       branding,
@@ -492,7 +661,7 @@ export async function updateTenantStatus(slug, status) {
 }
 
 export async function saveTenantSettings(tenantSlug, payload) {
-  const cleanSlug = sanitizeTenantSlug(tenantSlug) || 'default';
+  const cleanSlug = sanitizeTenantSlug(tenantSlug) || PRIMARY_TENANT_SLUG || 'default';
   const branding = {
     name: String(payload.name || '').trim(),
     shortName: String(payload.shortName || '').trim(),
@@ -512,25 +681,31 @@ export async function saveTenantSettings(tenantSlug, payload) {
     autoVerifyBoardings: Boolean(payload.autoVerifyBoardings)
   };
 
-  if (cleanSlug === 'default' || isDedicatedCampusFirebaseActive()) {
-    await setDoc(
-      doc(db, 'settings', 'campusProfile'),
-      { id: cleanSlug, name: branding.name, shortName: branding.shortName, branding, settings, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
-    await setDoc(
-      doc(db, 'tenants', 'default'),
-      { id: 'default', slug: 'default', status: 'active', branding, settings, updatedAt: serverTimestamp() },
-      { merge: true }
-    ).catch(() => {});
-  } else {
-    await updateDoc(doc(db, 'tenants', cleanSlug), {
+  // Persist to the active campus Firebase's settings/campusProfile (single campus source of truth)
+  await setDoc(
+    doc(db, 'settings', 'campusProfile'),
+    {
+      id: cleanSlug,
+      slug: cleanSlug,
       name: branding.name,
       shortName: branding.shortName,
       branding,
       settings,
       updatedAt: serverTimestamp()
-    });
+    },
+    { merge: true }
+  );
+
+  // Mirror branding & fleet parameters back to Owner Control-Plane registry when accessible
+  if (isOwnerFirebaseConfigured && ownerDb) {
+    const ownerTargetId = cleanSlug === 'default' ? PRIMARY_TENANT_SLUG : cleanSlug;
+    await updateDoc(doc(ownerDb, 'tenants', ownerTargetId), {
+      ...(branding.name ? { name: branding.name } : {}),
+      ...(branding.shortName ? { shortName: branding.shortName } : {}),
+      branding,
+      settings,
+      updatedAt: serverTimestamp()
+    }).catch(() => {});
   }
 }
 

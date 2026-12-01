@@ -12,7 +12,9 @@ import {
   serverTimestamp,
   getActiveTenantKey,
   setActiveTenantKey,
-  sanitizeTenantSlug
+  sanitizeTenantSlug,
+  PRIMARY_TENANT_SLUG,
+  isDedicatedCampusFirebaseActive
 } from '../config/firebase';
 import { getTenantConfig } from './tenants';
 
@@ -101,11 +103,19 @@ async function resolveAndValidateUserProfile(email, expectedRole, tenantContext 
     throw new Error(`Access Denied: Account registered as "${resolvedRole}", unauthorized for ${expectedRole} portal.`);
   }
 
-  const canonicalTenantId = sanitizeTenantSlug(userData.tenantId) || 'default';
+  const rawTenantId = sanitizeTenantSlug(userData.tenantId);
+  const canonicalTenantId =
+    (!rawTenantId || rawTenantId === 'default') && !isDedicatedCampusFirebaseActive()
+      ? PRIMARY_TENANT_SLUG
+      : (rawTenantId || 'default');
   const isOwnerRole = resolvedRole === 'owner' || resolvedRole === 'superadmin';
 
   // Enforce strict subdomain boundary for non-owner users
-  if (isSubdomainLocked && !isOwnerRole && contextTenantKey !== 'default' && canonicalTenantId !== contextTenantKey) {
+  const matchesPrimaryAlias =
+    !isDedicatedCampusFirebaseActive() &&
+    ['default', PRIMARY_TENANT_SLUG].includes(canonicalTenantId) &&
+    ['default', PRIMARY_TENANT_SLUG].includes(contextTenantKey);
+  if (isSubdomainLocked && !isOwnerRole && contextTenantKey !== 'default' && canonicalTenantId !== contextTenantKey && !matchesPrimaryAlias) {
     await firebaseSignOut(auth).catch(() => {});
     localStorage.clear();
     sessionStorage.clear();

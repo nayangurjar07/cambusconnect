@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   Building2, Plus, ShieldCheck, Globe, Copy, Check, Search,
   UserPlus, UserX, UserCheck, Settings2, PauseCircle, PlayCircle,
-  KeyRound, ExternalLink, Database, RefreshCw
+  KeyRound, ExternalLink, Database, RefreshCw, Eye, EyeOff
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
@@ -104,6 +104,7 @@ export function OwnerTenants() {
   const [addingAdmin, setAddingAdmin] = useState(false);
   const [syncAdminEmail, setSyncAdminEmail] = useState('');
   const [syncAdminPassword, setSyncAdminPassword] = useState('');
+  const [showSyncPassword, setShowSyncPassword] = useState(false);
   const [syncingAdmins, setSyncingAdmins] = useState(false);
 
   // Confirm status actions
@@ -145,6 +146,19 @@ export function OwnerTenants() {
     });
   };
 
+  const openAdminsModal = (t) => {
+    setAdminModalTenant(t);
+    setSyncAdminEmail('');
+    setSyncAdminPassword('');
+    setShowSyncPassword(false);
+    setNewAdminForm({
+      name: '',
+      email: '',
+      password: generateSecurePassword(12),
+      linkExisting: false
+    });
+  };
+
   // Handle deep-link actions from Overview (?action=new, ?edit=<slug>, ?admins=<slug>)
   useEffect(() => {
     const action = searchParams.get('action');
@@ -163,13 +177,7 @@ export function OwnerTenants() {
     } else if (adminsSlug && allTenantsList.length > 0) {
       const target = allTenantsList.find((t) => t.id === adminsSlug);
       if (target) {
-        setAdminModalTenant(target);
-        setNewAdminForm({
-          name: '',
-          email: '',
-          password: generateSecurePassword(12),
-          linkExisting: false
-        });
+        openAdminsModal(target);
         setSearchParams({}, { replace: true });
       }
     }
@@ -481,15 +489,7 @@ export function OwnerTenants() {
                       variant="outline"
                       size="sm"
                       icon={UserPlus}
-                      onClick={() => {
-                        setAdminModalTenant(item);
-                        setNewAdminForm({
-                          name: '',
-                          email: '',
-                          password: generateSecurePassword(12),
-                          linkExisting: false
-                        });
-                      }}
+                      onClick={() => openAdminsModal(item)}
                     >
                       Admins
                     </Button>
@@ -807,6 +807,8 @@ export function OwnerTenants() {
                   <Input
                     label="Temporary Password (min 8 chars)"
                     type="text"
+                    name="new-tenant-admin-pass"
+                    autoComplete="off"
                     value={formData.adminPassword}
                     onChange={(e) => setFormData({ ...formData, adminPassword: e.target.value })}
                     className="flex-1"
@@ -818,6 +820,7 @@ export function OwnerTenants() {
                     size="sm"
                     icon={KeyRound}
                     onClick={() => setFormData({ ...formData, adminPassword: generateSecurePassword(12) })}
+                    className="h-[42px] shrink-0"
                   >
                     Generate
                   </Button>
@@ -841,11 +844,13 @@ export function OwnerTenants() {
       <Modal
         isOpen={Boolean(editingTenant)}
         onClose={() => setEditingTenant(null)}
-        title={`Institute & Firebase: ${editingTenant?.shortName || editingTenant?.id || ''}`}
+        title={`Institute & Firebase: ${editingTenant?.branding?.shortName || editingTenant?.shortName || editingTenant?.id || ''}`}
+        subtitle={`Campus Slug: ${editingTenant?.id || ''}`}
+        size="lg"
       >
-        <form onSubmit={handleSaveEditTenant} className="space-y-3">
+        <form onSubmit={handleSaveEditTenant} className="space-y-4">
           <Input
-            label="Institution Name"
+            label="Institution Full Name"
             value={editForm.name}
             onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
             required
@@ -858,34 +863,44 @@ export function OwnerTenants() {
               required
             />
             <Input
-              label="Allowed Email Domains"
+              label="Allowed Email Domains (comma-separated)"
+              placeholder="e.g. indoreinstitute.com"
               value={editForm.emailDomains}
               onChange={(e) => setEditForm({ ...editForm, emailDomains: e.target.value })}
               required
             />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Brand Color</label>
-              <input
-                type="color"
-                value={editForm.primaryColor}
-                onChange={(e) => setEditForm({ ...editForm, primaryColor: e.target.value })}
-                className="w-full h-10 p-1 rounded-xl border border-slate-200 cursor-pointer bg-white"
-              />
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Brand Accent Color</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={editForm.primaryColor}
+                  onChange={(e) => setEditForm({ ...editForm, primaryColor: e.target.value })}
+                  className="w-11 h-[42px] p-1 rounded-xl border border-slate-200 cursor-pointer bg-white shrink-0"
+                />
+                <input
+                  type="text"
+                  value={editForm.primaryColor}
+                  onChange={(e) => setEditForm({ ...editForm, primaryColor: e.target.value })}
+                  className="flex-1 h-[42px] px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-800"
+                />
+              </div>
             </div>
             <Input
               label="Custom Domain (optional)"
+              placeholder="e.g. transit.university.edu"
               value={editForm.customDomain}
               onChange={(e) => setEditForm({ ...editForm, customDomain: e.target.value })}
             />
           </div>
 
-          <div className="pt-3 border-t border-slate-200 space-y-2.5">
+          <div className="pt-3 border-t border-slate-200 space-y-3">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
               Dedicated Institute Firebase Credentials
             </h4>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Input
                 label="Firebase Project ID"
                 value={editForm.firebaseConfig?.projectId || ''}
@@ -926,7 +941,37 @@ export function OwnerTenants() {
                   })
                 }
               />
+              <Input
+                label="Storage Bucket (optional)"
+                value={editForm.firebaseConfig?.storageBucket || ''}
+                onChange={(e) =>
+                  setEditForm({
+                    ...editForm,
+                    firebaseConfig: { ...editForm.firebaseConfig, storageBucket: e.target.value }
+                  })
+                }
+              />
+              <Input
+                label="Messaging Sender ID (optional)"
+                value={editForm.firebaseConfig?.messagingSenderId || ''}
+                onChange={(e) =>
+                  setEditForm({
+                    ...editForm,
+                    firebaseConfig: { ...editForm.firebaseConfig, messagingSenderId: e.target.value }
+                  })
+                }
+              />
             </div>
+            <Input
+              label="Realtime Database URL (optional)"
+              value={editForm.firebaseConfig?.databaseURL || ''}
+              onChange={(e) =>
+                setEditForm({
+                  ...editForm,
+                  firebaseConfig: { ...editForm.firebaseConfig, databaseURL: e.target.value }
+                })
+              }
+            />
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-gray-100">
@@ -993,32 +1038,60 @@ export function OwnerTenants() {
             )}
           </div>
 
-          <form onSubmit={handleSyncAdmins} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+          <form onSubmit={handleSyncAdmins} autoComplete="off" className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
                 Import Existing Admins from Campus Firebase
               </h4>
             </div>
             <p className="text-[11px] text-slate-500">
-              Sign in once with any existing Campus Admin account for this institute to import all existing admins dynamically.
+              Sign in once with an existing Campus Admin credential for this institute (never your Platform Owner login) to import all admins dynamically.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <Input
-                label="Existing Admin Email"
-                type="email"
-                placeholder="admin@campus.edu"
+                label="Campus Admin Email"
+                type="text"
+                inputMode="email"
+                name="campus-sync-admin-email"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                placeholder={
+                  Array.isArray(adminModalTenant?.emailDomains) && adminModalTenant.emailDomains[0]
+                    ? `admin@${adminModalTenant.emailDomains[0]}`
+                    : 'admin@campus.edu'
+                }
                 value={syncAdminEmail}
                 onChange={(e) => setSyncAdminEmail(e.target.value)}
                 required
               />
-              <Input
-                label="Password"
-                type="password"
-                placeholder="Enter campus admin password"
-                value={syncAdminPassword}
-                onChange={(e) => setSyncAdminPassword(e.target.value)}
-                required
-              />
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Campus Admin Password
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    type={showSyncPassword ? 'text' : 'password'}
+                    name="campus-sync-admin-secret"
+                    autoComplete="new-password"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    placeholder="Enter campus admin password"
+                    value={syncAdminPassword}
+                    onChange={(e) => setSyncAdminPassword(e.target.value)}
+                    className="w-full text-base sm:text-sm bg-white/70 border border-slate-200 text-slate-900 shadow-[0_1px_4px_rgba(0,0,0,0.04)] rounded-xl py-2.5 pl-4 pr-10 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400 focus:bg-white"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSyncPassword((v) => !v)}
+                    className="absolute right-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    aria-label={showSyncPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showSyncPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
             </div>
             <div className="flex justify-end">
               <Button type="submit" variant="outline" size="sm" icon={RefreshCw} isLoading={syncingAdmins}>
@@ -1027,7 +1100,7 @@ export function OwnerTenants() {
             </div>
           </form>
 
-          <form onSubmit={handleAddCampusAdmin} className="pt-4 border-t border-slate-200 space-y-3">
+          <form onSubmit={handleAddCampusAdmin} autoComplete="off" className="pt-4 border-t border-slate-200 space-y-3">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
                 Establish Campus Admin
@@ -1046,6 +1119,8 @@ export function OwnerTenants() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Input
                 label="Full Name"
+                name="campus-establish-name"
+                autoComplete="off"
                 placeholder="e.g. Fleet Manager"
                 value={newAdminForm.name}
                 onChange={(e) => setNewAdminForm({ ...newAdminForm, name: e.target.value })}
@@ -1053,8 +1128,16 @@ export function OwnerTenants() {
               />
               <Input
                 label="Admin Email"
-                type="email"
-                placeholder="e.g. manager@campus.edu"
+                type="text"
+                inputMode="email"
+                name="campus-establish-email"
+                autoComplete="off"
+                data-lpignore="true"
+                placeholder={
+                  Array.isArray(adminModalTenant?.emailDomains) && adminModalTenant.emailDomains[0]
+                    ? `manager@${adminModalTenant.emailDomains[0]}`
+                    : 'e.g. manager@campus.edu'
+                }
                 value={newAdminForm.email}
                 onChange={(e) => setNewAdminForm({ ...newAdminForm, email: e.target.value })}
                 required
@@ -1066,6 +1149,8 @@ export function OwnerTenants() {
                 <Input
                   label="Temporary Password"
                   type="text"
+                  name="campus-establish-password"
+                  autoComplete="off"
                   value={newAdminForm.password}
                   onChange={(e) => setNewAdminForm({ ...newAdminForm, password: e.target.value })}
                   className="flex-1"
@@ -1077,6 +1162,7 @@ export function OwnerTenants() {
                   size="sm"
                   icon={KeyRound}
                   onClick={() => setNewAdminForm({ ...newAdminForm, password: generateSecurePassword(12) })}
+                  className="h-[42px] shrink-0"
                 >
                   Generate
                 </Button>

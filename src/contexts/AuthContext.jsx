@@ -22,7 +22,9 @@ import {
   firebaseSignOut,
   getActiveTenantKey,
   setActiveTenantKey,
-  sanitizeTenantSlug
+  sanitizeTenantSlug,
+  PRIMARY_TENANT_SLUG,
+  isDedicatedCampusFirebaseActive
 } from '../config/firebase';
 import { loginUser, loginWithGoogle, logoutUser } from '../services/auth';
 import { useTenant } from './TenantContext';
@@ -80,7 +82,11 @@ export function AuthProvider({ children }) {
       return;
     }
 
-    const canonicalTenantId = sanitizeTenantSlug(data.tenantId) || 'default';
+    const rawTenantId = sanitizeTenantSlug(data.tenantId);
+    const canonicalTenantId =
+      (!rawTenantId || rawTenantId === 'default') && !isDedicatedCampusFirebaseActive()
+        ? PRIMARY_TENANT_SLUG
+        : (rawTenantId || 'default');
     const isOwnerRole = resolvedRole === 'owner' || resolvedRole === 'superadmin';
 
     const hydrated = {

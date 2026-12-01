@@ -342,11 +342,21 @@ export async function getAuthorizedUserProfile(idToken, rawEmail, projectId) {
   };
 }
 
+export function getPrimaryTenantSlug() {
+  return normalizeTenantSlug(process.env.VITE_DEFAULT_TENANT_ID || process.env.DEFAULT_TENANT_ID) || 'iist';
+}
+
+export function isRootCollectionTenant(projectId, tenantId) {
+  const { projectId: defaultPid } = getFirebaseServerEnv();
+  if (projectId && defaultPid && projectId !== defaultPid) return true;
+  const cleanTenant = normalizeTenantSlug(tenantId) || 'default';
+  return cleanTenant === 'default' || cleanTenant === getPrimaryTenantSlug();
+}
+
 export function buildBusDocPath(projectId, tenantId, busId) {
   const safeProject = encodeURIComponent(projectId);
   const safeBusId = encodeURIComponent(busId);
-  const { projectId: defaultPid } = getFirebaseServerEnv();
-  if (tenantId && tenantId !== 'default' && projectId === defaultPid) {
+  if (!isRootCollectionTenant(projectId, tenantId)) {
     const safeTenant = encodeURIComponent(tenantId);
     return `https://firestore.googleapis.com/v1/projects/${safeProject}/databases/(default)/documents/tenants/${safeTenant}/buses/${safeBusId}`;
   }

@@ -147,6 +147,9 @@ export function sanitizeTenantSlug(raw) {
   return val;
 }
 
+export const PRIMARY_TENANT_SLUG =
+  sanitizeTenantSlug(import.meta.env.VITE_DEFAULT_TENANT_ID) || 'default';
+
 export function resolveTenantSubdomain() {
   if (typeof window === 'undefined') {
     return { slug: null, source: 'ssr' };
@@ -220,13 +223,20 @@ export function resolveTenantSubdomain() {
 
 let currentActiveTenantKey = (() => {
   const detected = resolveTenantSubdomain();
-  if (detected.slug) return detected.slug;
+  if (detected.slug) {
+    return detected.slug === 'default' && PRIMARY_TENANT_SLUG !== 'default'
+      ? PRIMARY_TENANT_SLUG
+      : detected.slug;
+  }
   if (typeof window !== 'undefined') {
     const saved = sanitizeTenantSlug(localStorage.getItem('activeTenantKey'));
-    if (saved) return saved;
+    if (saved) {
+      return saved === 'default' && PRIMARY_TENANT_SLUG !== 'default'
+        ? PRIMARY_TENANT_SLUG
+        : saved;
+    }
   }
-  const envDefault = sanitizeTenantSlug(import.meta.env.VITE_DEFAULT_TENANT_ID);
-  return envDefault || 'default';
+  return PRIMARY_TENANT_SLUG;
 })();
 
 export function setActiveTenantKey(tenantKey) {
@@ -257,12 +267,19 @@ export function subscribeCampusFirebaseChange(listener) {
 
 /**
  * Returns a tenant-scoped Firestore CollectionReference.
- * - Dedicated campus Firebase projects and legacy root 'default' store data in root collections (`buses`, `students`, etc.)
- * - Shared-database sub-tenants (if any) fall back to `/tenants/{tenantKey}/{colName}`
+ * Dedicated campus Firebase projects (including the primary IIST Firebase) store
+ * operational data directly in root collections (`buses`, `routes`, `students`, etc.).
  */
 export function tenantCollection(colName, explicitTenantKey = null) {
   const key = sanitizeTenantSlug(explicitTenantKey ?? currentActiveTenantKey) || 'default';
-  if (key === 'default' || (isDedicatedCampusFirebase && (!explicitTenantKey || key === currentActiveTenantKey))) {
+  const isPrimaryProject =
+    String(activeCampusFirebaseConfig?.projectId || '') === String(firebaseConfig.projectId || '');
+  const usesRootStorage =
+    key === 'default' ||
+    key === PRIMARY_TENANT_SLUG ||
+    isDedicatedCampusFirebase ||
+    (isPrimaryProject && (!explicitTenantKey || key === currentActiveTenantKey));
+  if (usesRootStorage) {
     return collection(db, colName);
   }
   return collection(db, 'tenants', key, colName);
@@ -273,7 +290,14 @@ export function tenantCollection(colName, explicitTenantKey = null) {
  */
 export function tenantDoc(colName, docId, explicitTenantKey = null) {
   const key = sanitizeTenantSlug(explicitTenantKey ?? currentActiveTenantKey) || 'default';
-  if (key === 'default' || (isDedicatedCampusFirebase && (!explicitTenantKey || key === currentActiveTenantKey))) {
+  const isPrimaryProject =
+    String(activeCampusFirebaseConfig?.projectId || '') === String(firebaseConfig.projectId || '');
+  const usesRootStorage =
+    key === 'default' ||
+    key === PRIMARY_TENANT_SLUG ||
+    isDedicatedCampusFirebase ||
+    (isPrimaryProject && (!explicitTenantKey || key === currentActiveTenantKey));
+  if (usesRootStorage) {
     return doc(db, colName, docId);
   }
   return doc(db, 'tenants', key, colName, docId);
@@ -296,7 +320,11 @@ export async function switchTenant(tenantKey, customFirebaseConfig = null) {
   const clean = setActiveTenantKey(tenantKey);
   let changed = false;
 
-  if (clean && clean !== 'default' && isValidCampusFirebaseConfig(customFirebaseConfig)) {
+  const isSeparateProject =
+    isValidCampusFirebaseConfig(customFirebaseConfig) &&
+    String(customFirebaseConfig.projectId || '').trim() !== String(firebaseConfig.projectId || '').trim();
+
+  if (clean && clean !== 'default' && isSeparateProject) {
     const appName = `Campus_${clean}`;
     const nextProjectId = String(customFirebaseConfig.projectId || '').trim();
     const prevProjectId = String(activeCampusFirebaseConfig?.projectId || '').trim();
@@ -309,7 +337,7 @@ export async function switchTenant(tenantKey, customFirebaseConfig = null) {
     activeCampusFirebaseConfig = customFirebaseConfig;
     isDedicatedCampusFirebase = true;
     changed = nextProjectId !== prevProjectId;
-  } else if (clean === 'default') {
+  } else if (clean === 'default' || clean === PRIMARY_TENANT_SLUG || !isSeparateProject) {
     const prevDedicated = isDedicatedCampusFirebase;
     const defaultApp = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
     app = defaultApp;

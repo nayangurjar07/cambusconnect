@@ -7,10 +7,15 @@ import {
   subscribeCampusFirebaseChange,
   getCampusFirebaseVersion,
   resolveTenantSubdomain,
-  sanitizeTenantSlug
+  sanitizeTenantSlug,
+  PRIMARY_TENANT_SLUG,
+  db,
+  doc,
+  getDoc
 } from '../config/firebase';
 import {
   DEFAULT_SAAS_BRANDING,
+  getPrimaryEnvMetadata,
   subscribeToTenantConfig,
   subscribeToAllTenants
 } from '../services/tenants';
@@ -18,19 +23,27 @@ import {
 const TenantContext = createContext(null);
 
 function makeFallbackTenant(key) {
+  const isPrimary = key === 'default' || key === PRIMARY_TENANT_SLUG;
+  const meta = isPrimary ? getPrimaryEnvMetadata() : null;
   return {
     id: key,
     slug: key,
     status: 'active',
     firebaseConfig: getActiveTenant().firebaseConfig,
-    branding: DEFAULT_SAAS_BRANDING,
-    emailDomains: []
+    branding: meta
+      ? { ...DEFAULT_SAAS_BRANDING, name: meta.name, shortName: meta.shortName }
+      : DEFAULT_SAAS_BRANDING,
+    emailDomains: meta ? meta.emailDomains : []
   };
 }
 
 export function TenantProvider({ children }) {
   const initialResolution = resolveTenantSubdomain();
-  const initialKey = initialResolution.slug || getActiveTenant().id || 'default';
+  const rawInitialKey = initialResolution.slug || getActiveTenant().id || PRIMARY_TENANT_SLUG;
+  const initialKey =
+    rawInitialKey === 'default' && PRIMARY_TENANT_SLUG !== 'default'
+      ? PRIMARY_TENANT_SLUG
+      : rawInitialKey;
   setActiveTenantKey(initialKey);
 
   const [tenantKey, setTenantKey] = useState(initialKey);
@@ -60,7 +73,7 @@ export function TenantProvider({ children }) {
       return;
     }
 
-    if (tenantKey !== 'default') {
+    if (tenantKey !== 'default' && tenantKey !== PRIMARY_TENANT_SLUG) {
       setTenantLoading(true);
     }
 
@@ -70,27 +83,42 @@ export function TenantProvider({ children }) {
         if (!docData) {
           setTenant(makeFallbackTenant(tenantKey));
           setTenantNotFound(false);
-        } else if (docData.exists === false && tenantKey !== 'default') {
+        } else if (docData.exists === false && tenantKey !== 'default' && tenantKey !== PRIMARY_TENANT_SLUG) {
           setTenantNotFound(true);
           setTenant(makeFallbackTenant(tenantKey));
         } else {
           setTenantNotFound(false);
           if (tenantKey !== 'default' && docData.firebaseConfig) {
             await switchTenant(tenantKey, docData.firebaseConfig).catch(() => {});
-          } else if (tenantKey === 'default') {
-            await switchTenant('default').catch(() => {});
+          } else if (tenantKey === 'default' || tenantKey === PRIMARY_TENANT_SLUG) {
+            await switchTenant(tenantKey).catch(() => {});
           }
+
+          // Overlay local campusProfile (saved by Campus Admin in /admin/settings) if accessible
+          let profileOverlay = null;
+          try {
+            const pSnap = await getDoc(doc(db, 'settings', 'campusProfile'));
+            if (pSnap.exists()) profileOverlay = pSnap.data();
+          } catch {
+            // ignore pre-auth campus rules notice
+          }
+
+          const mergedBranding = {
+            ...DEFAULT_SAAS_BRANDING,
+            ...(docData.branding || {}),
+            ...(profileOverlay?.branding || {}),
+            colors: {
+              ...DEFAULT_SAAS_BRANDING.colors,
+              ...(docData.branding?.colors || {}),
+              ...(profileOverlay?.branding?.colors || {})
+            }
+          };
+
           setTenant({
             ...makeFallbackTenant(tenantKey),
             ...docData,
-            branding: {
-              ...DEFAULT_SAAS_BRANDING,
-              ...(docData.branding || {}),
-              colors: {
-                ...DEFAULT_SAAS_BRANDING.colors,
-                ...(docData.branding?.colors || {})
-              }
-            }
+            ...(profileOverlay?.settings ? { settings: { ...(docData.settings || {}), ...profileOverlay.settings } } : {}),
+            branding: mergedBranding
           });
         }
         setTenantLoading(false);

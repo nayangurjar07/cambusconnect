@@ -7,7 +7,15 @@ import {
 import { useTenant } from '../../contexts/TenantContext';
 import { useToast } from '../../contexts/ToastContext';
 import { saveTenantSettings, buildSubdomainUrls } from '../../services/tenants';
-import { auth, db, doc, getDoc, getActiveTenantKey } from '../../config/firebase';
+import {
+  auth,
+  db,
+  doc,
+  getDoc,
+  getActiveTenantKey,
+  PRIMARY_TENANT_SLUG,
+  isDedicatedCampusFirebaseActive
+} from '../../config/firebase';
 import { Input } from '../../components/ui/Input';
 import { Button } from '../../components/ui/Button';
 import { Tabs } from '../../components/ui/Tabs';
@@ -51,9 +59,10 @@ export function AdminSettings() {
     const loadTrackingMeta = async () => {
       try {
         const key = getActiveTenantKey();
-        const ref = key && key !== 'default' ? doc(db, 'tenants', key, 'settings', 'tracking') : doc(db, 'settings', 'tracking');
+        const isRootCampus = !key || key === 'default' || key === PRIMARY_TENANT_SLUG || isDedicatedCampusFirebaseActive();
+        const ref = isRootCampus ? doc(db, 'settings', 'tracking') : doc(db, 'tenants', key, 'settings', 'tracking');
         const snap = await getDoc(ref).catch(() => null);
-        const altSnap = !snap?.exists() && key !== 'default' ? await getDoc(doc(db, 'settings', 'tracking')).catch(() => null) : null;
+        const altSnap = !snap?.exists() && !isRootCampus ? await getDoc(doc(db, 'settings', 'tracking')).catch(() => null) : null;
         const data = snap?.exists() ? snap.data() : (altSnap?.exists() ? altSnap.data() : null);
         if (active && data) {
           if (data.provider) setHwProvider(data.provider);
