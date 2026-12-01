@@ -48,9 +48,67 @@ const firebaseConfig = {
   databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL,
 };
 
-export let app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+// Dedicated Control-Plane Firebase for Platform Owner (/owner/* & /tenants registry).
+// Remains null until VITE_OWNER_FIREBASE_* env vars are provided — never falls back to IIST Firebase.
+export const ownerFirebaseConfig = {
+  apiKey: (import.meta.env.VITE_OWNER_FIREBASE_API_KEY || '').trim(),
+  authDomain: (import.meta.env.VITE_OWNER_FIREBASE_AUTH_DOMAIN || '').trim(),
+  projectId: (import.meta.env.VITE_OWNER_FIREBASE_PROJECT_ID || '').trim(),
+  storageBucket: (import.meta.env.VITE_OWNER_FIREBASE_STORAGE_BUCKET || '').trim(),
+  messagingSenderId: (import.meta.env.VITE_OWNER_FIREBASE_MESSAGING_SENDER_ID || '').trim(),
+  appId: (import.meta.env.VITE_OWNER_FIREBASE_APP_ID || '').trim(),
+  measurementId: (import.meta.env.VITE_OWNER_FIREBASE_MEASUREMENT_ID || '').trim(),
+  databaseURL: (import.meta.env.VITE_OWNER_FIREBASE_DATABASE_URL || '').trim(),
+};
+
+export const isOwnerFirebaseConfigured = Boolean(
+  ownerFirebaseConfig.apiKey &&
+  ownerFirebaseConfig.projectId &&
+  ownerFirebaseConfig.projectId !== firebaseConfig.projectId
+);
+
+export let app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
 export let auth = getAuth(app);
 export let db = getFirestore(app);
+
+export let ownerApp = null;
+export let ownerAuth = null;
+export let ownerDb = null;
+
+if (isOwnerFirebaseConfigured) {
+  ownerApp =
+    getApps().find((a) => a.name === 'OwnerControlPlane') ||
+    initializeApp(ownerFirebaseConfig, 'OwnerControlPlane');
+  ownerAuth = getAuth(ownerApp);
+  ownerDb = getFirestore(ownerApp);
+}
+
+export function isValidCampusFirebaseConfig(cfg) {
+  return Boolean(
+    cfg &&
+    typeof cfg === 'object' &&
+    String(cfg.apiKey || '').trim() &&
+    String(cfg.authDomain || '').trim() &&
+    String(cfg.projectId || '').trim() &&
+    String(cfg.appId || '').trim()
+  );
+}
+
+export function isSameAsExistingCampusFirebase(cfg) {
+  if (!cfg) return false;
+  const pid = String(cfg.projectId || '').trim().toLowerCase();
+  const key = String(cfg.apiKey || '').trim();
+  const defaultPid = String(firebaseConfig.projectId || '').trim().toLowerCase();
+  const defaultKey = String(firebaseConfig.apiKey || '').trim();
+  const ownerPid = String(ownerFirebaseConfig.projectId || '').trim().toLowerCase();
+  const ownerKey = String(ownerFirebaseConfig.apiKey || '').trim();
+
+  if (defaultPid && pid === defaultPid) return true;
+  if (defaultKey && key === defaultKey) return true;
+  if (ownerPid && pid === ownerPid) return true;
+  if (ownerKey && key === ownerKey) return true;
+  return false;
+}
 
 // Enable offline persistence cleanly
 if (typeof window !== 'undefined') {
@@ -188,17 +246,56 @@ export function getActiveTenant() {
   return { id: currentActiveTenantKey, firebaseConfig };
 }
 
-export async function switchTenant(tenantKey) {
-  return setActiveTenantKey(tenantKey);
+export async function switchTenant(tenantKey, customFirebaseConfig = null) {
+  const clean = setActiveTenantKey(tenantKey);
+  if (clean && clean !== 'default' && isValidCampusFirebaseConfig(customFirebaseConfig)) {
+    const appName = `Campus_${clean}`;
+    const campusApp =
+      getApps().find((a) => a.name === appName) ||
+      initializeApp(customFirebaseConfig, appName);
+    app = campusApp;
+    auth = getAuth(campusApp);
+    db = getFirestore(campusApp);
+  } else if (clean === 'default') {
+    const defaultApp = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
+    app = defaultApp;
+    auth = getAuth(defaultApp);
+    db = getFirestore(defaultApp);
+  }
+  return clean;
+}
+
+/**
+ * Runs a callback with a temporary isolated Firebase App + Auth + Firestore instance
+ * for a specific institute's Firebase config, then cleans up the app instance.
+ */
+export async function withIsolatedCampusFirebase(targetFirebaseConfig, fn) {
+  const cfg = isValidCampusFirebaseConfig(targetFirebaseConfig) ? targetFirebaseConfig : null;
+  if (!cfg) {
+    throw new Error('Valid dedicated Firebase configuration is required for this campus.');
+  }
+  const isolatedName = `IsolatedCampus_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const isolatedApp = initializeApp(cfg, isolatedName);
+  try {
+    return await fn({
+      app: isolatedApp,
+      auth: getAuth(isolatedApp),
+      db: getFirestore(isolatedApp)
+    });
+  } finally {
+    await deleteApp(isolatedApp);
+  }
 }
 
 /**
  * Creates a user in Firebase Auth using a secondary app instance.
  * Prevents signing out the currently authenticated Owner or Admin.
+ * Pass `targetFirebaseConfig` to create the user in a dedicated institute Firebase.
  */
-export async function createSecondaryAuthUser(email, password) {
+export async function createSecondaryAuthUser(email, password, targetFirebaseConfig = null) {
+  const targetCfg = isValidCampusFirebaseConfig(targetFirebaseConfig) ? targetFirebaseConfig : firebaseConfig;
   const secondaryAppName = `SecondaryApp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
+  const secondaryApp = initializeApp(targetCfg, secondaryAppName);
   const secondaryAuth = getAuth(secondaryApp);
 
   try {

@@ -1,6 +1,11 @@
 // src/services/tenants.js
 import {
   db,
+  ownerDb,
+  isOwnerFirebaseConfigured,
+  isValidCampusFirebaseConfig,
+  isSameAsExistingCampusFirebase,
+  withIsolatedCampusFirebase,
   collection,
   doc,
   getDoc,
@@ -12,11 +17,32 @@ import {
   onSnapshot,
   serverTimestamp,
   getCountFromServer,
-  writeBatch,
   arrayUnion,
   createSecondaryAuthUser,
   sanitizeTenantSlug
 } from '../config/firebase';
+
+function requireOwnerDb() {
+  if (!isOwnerFirebaseConfigured || !ownerDb) {
+    throw new Error(
+      'Dedicated Owner Firebase is not configured yet. Add VITE_OWNER_FIREBASE_* in .env first — existing campus Firebases are intentionally isolated.'
+    );
+  }
+  return ownerDb;
+}
+
+function sanitizeCampusFirebaseInput(raw = {}) {
+  return {
+    apiKey: String(raw.apiKey || '').trim(),
+    authDomain: String(raw.authDomain || '').trim(),
+    projectId: String(raw.projectId || '').trim(),
+    storageBucket: String(raw.storageBucket || '').trim(),
+    messagingSenderId: String(raw.messagingSenderId || '').trim(),
+    appId: String(raw.appId || '').trim(),
+    measurementId: String(raw.measurementId || '').trim(),
+    databaseURL: String(raw.databaseURL || '').trim()
+  };
+}
 
 export const DEFAULT_SAAS_BRANDING = {
   name: 'Cambus Connect',
@@ -99,7 +125,8 @@ export async function getTenantConfig(slug) {
     }
     return null;
   }
-  const snap = await getDoc(doc(db, 'tenants', cleanSlug));
+  if (!isOwnerFirebaseConfigured || !ownerDb) return null;
+  const snap = await getDoc(doc(ownerDb, 'tenants', cleanSlug));
   return snap.exists() ? { id: snap.id, ...snap.data() } : null;
 }
 
@@ -110,7 +137,13 @@ export function subscribeToTenantConfig(slug, onUpdate, onError) {
     return () => {};
   }
 
-  const ref = cleanSlug === 'default' ? doc(db, 'tenants', 'default') : doc(db, 'tenants', cleanSlug);
+  if (cleanSlug !== 'default' && (!isOwnerFirebaseConfigured || !ownerDb)) {
+    onUpdate({ id: cleanSlug, exists: false });
+    return () => {};
+  }
+
+  const targetDb = cleanSlug === 'default' ? db : ownerDb;
+  const ref = cleanSlug === 'default' ? doc(targetDb, 'tenants', 'default') : doc(targetDb, 'tenants', cleanSlug);
   return onSnapshot(
     ref,
     (snap) => {
@@ -129,8 +162,12 @@ export function subscribeToTenantConfig(slug, onUpdate, onError) {
 }
 
 export function subscribeToAllTenants(onUpdate, onError) {
+  if (!isOwnerFirebaseConfigured || !ownerDb) {
+    onUpdate([]);
+    return () => {};
+  }
   return onSnapshot(
-    collection(db, 'tenants'),
+    collection(ownerDb, 'tenants'),
     (snap) => {
       const list = snap.docs.map((d) => ({
         id: d.id,
@@ -152,30 +189,11 @@ export function subscribeToAllTenants(onUpdate, onError) {
   );
 }
 
-/**
- * Ensures legacy root documents without a `tenantId` property are safely tagged `'default'`
- * before a second tenant is provisioned so tenant isolation rules stay strict and compatible.
- */
-async function ensureLegacyDefaultTenantTagged() {
-  try {
-    const usersSnap = await getDocs(collection(db, 'users'));
-    const untagged = usersSnap.docs.filter((d) => !d.data()?.tenantId);
-    if (untagged.length === 0) return;
 
-    const batchSize = 400;
-    for (let i = 0; i < untagged.length; i += batchSize) {
-      const batch = writeBatch(db);
-      untagged.slice(i, i + batchSize).forEach((d) => {
-        batch.update(d.ref, { tenantId: 'default' });
-      });
-      await batch.commit();
-    }
-  } catch (err) {
-    console.warn('[Tenants] Legacy tag sync skipped:', err.message);
-  }
-}
 
 export async function provisionTenantWithAdmin(payload, ownerEmail) {
+  const controlDb = requireOwnerDb();
+
   const name = String(payload.name || '').trim();
   const shortName = String(payload.shortName || '').trim();
   const slug = normalizeSlug(payload.slug || shortName);
@@ -192,6 +210,7 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
   const adminEmail = String(payload.adminEmail || '').trim().toLowerCase();
   const adminPassword = String(payload.adminPassword || '');
   const linkExistingAdmin = Boolean(payload.linkExistingAdmin);
+  const campusFirebaseConfig = sanitizeCampusFirebaseInput(payload.firebaseConfig || {});
 
   if (!name || !shortName) {
     throw new Error('Institution name and short code are required.');
@@ -202,6 +221,12 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
   if (domainsList.length === 0) {
     throw new Error('At least one official institutional email domain is required.');
   }
+  if (!isValidCampusFirebaseConfig(campusFirebaseConfig)) {
+    throw new Error('Dedicated Firebase details (API Key, Auth Domain, Project ID, App ID) are required for each new institute.');
+  }
+  if (isSameAsExistingCampusFirebase(campusFirebaseConfig)) {
+    throw new Error('Cannot reuse the existing IIST or Owner Firebase project. Provide a separate Firebase project for this institute.');
+  }
   if (!adminName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) {
     throw new Error('Valid initial Campus Admin name and email are required.');
   }
@@ -209,22 +234,46 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
     throw new Error('Admin temporary password must be at least 8 characters.');
   }
 
-  const tenantRef = doc(db, 'tenants', slug);
+  const tenantRef = doc(controlDb, 'tenants', slug);
   const existingTenant = await getDoc(tenantRef);
   if (existingTenant.exists()) {
     throw new Error(`Subdomain "${slug}" is already registered.`);
   }
 
-  await ensureLegacyDefaultTenantTagged();
-
   if (!linkExistingAdmin) {
-    await createSecondaryAuthUser(adminEmail, adminPassword);
-  } else {
-    const existingProfile = await getDoc(doc(db, 'users', adminEmail));
-    if (existingProfile.exists() && ['owner', 'superadmin'].includes((existingProfile.data()?.role || '').toLowerCase())) {
-      throw new Error('Cannot reassign a Platform Owner account as a single-campus admin.');
-    }
+    await createSecondaryAuthUser(adminEmail, adminPassword, campusFirebaseConfig);
   }
+
+  // Provision admin user & campus profile inside the NEW institute's dedicated Firebase
+  await withIsolatedCampusFirebase(campusFirebaseConfig, async ({ db: campusDb }) => {
+    await setDoc(
+      doc(campusDb, 'users', adminEmail),
+      {
+        name: adminName,
+        email: adminEmail,
+        role: 'admin',
+        status: 'Active',
+        tenantId: slug,
+        tenantAccess: [slug],
+        createdBy: String(ownerEmail || '').toLowerCase(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+
+    await setDoc(
+      doc(campusDb, 'settings', 'campusProfile'),
+      {
+        id: slug,
+        name,
+        shortName,
+        emailDomains: domainsList,
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+  });
 
   const parsedLat = Number(payload.campusLat);
   const parsedLng = Number(payload.campusLng);
@@ -249,6 +298,7 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
     emailDomains: domainsList,
     customDomain: String(payload.customDomain || '').trim().toLowerCase(),
     status: 'active',
+    firebaseConfig: campusFirebaseConfig,
     branding: {
       name,
       shortName,
@@ -274,15 +324,15 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
 
   await setDoc(tenantRef, tenantRecord);
 
+  // Mirror admin record in Owner Control-Plane for directory management
   await setDoc(
-    doc(db, 'users', adminEmail),
+    doc(controlDb, 'tenants', slug, 'admins', adminEmail),
     {
       name: adminName,
       email: adminEmail,
       role: 'admin',
       status: 'Active',
       tenantId: slug,
-      tenantAccess: [slug],
       createdBy: String(ownerEmail || '').toLowerCase(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
@@ -294,12 +344,13 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
 }
 
 export async function updateTenantConfig(slug, updates) {
+  const controlDb = requireOwnerDb();
   const cleanSlug = sanitizeTenantSlug(slug);
   if (!cleanSlug || cleanSlug === 'default') {
     throw new Error('Invalid campus tenant key.');
   }
 
-  const ref = doc(db, 'tenants', cleanSlug);
+  const ref = doc(controlDb, 'tenants', cleanSlug);
   const cleanName = String(updates.name || '').trim();
   const cleanShortName = String(updates.shortName || '').trim();
   const primaryColor = /^#[0-9A-Fa-f]{6}$/.test(String(updates.primaryColor || '').trim())
@@ -312,10 +363,16 @@ export async function updateTenantConfig(slug, updates) {
         .map((d) => d.trim().toLowerCase().replace(/^@+/, ''))
         .filter(Boolean);
 
+  const nextFb = updates.firebaseConfig ? sanitizeCampusFirebaseInput(updates.firebaseConfig) : null;
+  if (nextFb && isValidCampusFirebaseConfig(nextFb) && isSameAsExistingCampusFirebase(nextFb)) {
+    throw new Error('Cannot reuse the existing IIST or Owner Firebase project for a campus.');
+  }
+
   await updateDoc(ref, {
     ...(cleanName ? { name: cleanName } : {}),
     ...(cleanShortName ? { shortName: cleanShortName } : {}),
     ...(emailDomains.length > 0 ? { emailDomains } : {}),
+    ...(nextFb && isValidCampusFirebaseConfig(nextFb) ? { firebaseConfig: nextFb } : {}),
     customDomain: String(updates.customDomain || '').trim().toLowerCase(),
     branding: {
       name: cleanName || cleanSlug,
@@ -333,10 +390,11 @@ export async function updateTenantConfig(slug, updates) {
 }
 
 export async function updateTenantStatus(slug, status) {
+  const controlDb = requireOwnerDb();
   const cleanSlug = sanitizeTenantSlug(slug);
   if (!cleanSlug || cleanSlug === 'default') return;
   const nextStatus = status === 'suspended' ? 'suspended' : 'active';
-  await updateDoc(doc(db, 'tenants', cleanSlug), {
+  await updateDoc(doc(controlDb, 'tenants', cleanSlug), {
     status: nextStatus,
     updatedAt: serverTimestamp()
   });
@@ -381,8 +439,12 @@ export async function saveTenantSettings(tenantSlug, payload) {
 }
 
 export function subscribeToTenantAdmins(tenantSlug, onUpdate, onError) {
+  if (!isOwnerFirebaseConfigured || !ownerDb) {
+    onUpdate([]);
+    return () => {};
+  }
   const cleanSlug = sanitizeTenantSlug(tenantSlug) || 'default';
-  const q = query(collection(db, 'users'), where('tenantId', '==', cleanSlug));
+  const q = collection(ownerDb, 'tenants', cleanSlug, 'admins');
   return onSnapshot(
     q,
     (snap) => {
@@ -399,6 +461,7 @@ export function subscribeToTenantAdmins(tenantSlug, onUpdate, onError) {
 }
 
 export async function establishTenantAdmin(tenantSlug, adminData, ownerEmail) {
+  const controlDb = requireOwnerDb();
   const cleanSlug = sanitizeTenantSlug(tenantSlug) || 'default';
   const name = String(adminData.name || '').trim();
   const email = String(adminData.email || '').trim().toLowerCase();
@@ -408,28 +471,46 @@ export async function establishTenantAdmin(tenantSlug, adminData, ownerEmail) {
   if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('Valid administrator name and email are required.');
   }
-
-  if (!linkExisting) {
-    if (password.length < 8) {
-      throw new Error('Temporary password must be at least 8 characters.');
-    }
-    await createSecondaryAuthUser(email, password);
-  } else {
-    const existing = await getDoc(doc(db, 'users', email));
-    if (existing.exists() && ['owner', 'superadmin'].includes((existing.data()?.role || '').toLowerCase())) {
-      throw new Error('Cannot convert a Platform Owner account into a Campus Admin.');
-    }
+  if (!linkExisting && password.length < 8) {
+    throw new Error('Temporary password must be at least 8 characters.');
   }
 
+  const tenantSnap = await getDoc(doc(controlDb, 'tenants', cleanSlug));
+  const tenantFbConfig = tenantSnap.exists() ? tenantSnap.data()?.firebaseConfig : null;
+  if (!isValidCampusFirebaseConfig(tenantFbConfig)) {
+    throw new Error('This institute does not have a dedicated Firebase configuration attached yet.');
+  }
+
+  if (!linkExisting) {
+    await createSecondaryAuthUser(email, password, tenantFbConfig);
+  }
+
+  await withIsolatedCampusFirebase(tenantFbConfig, async ({ db: campusDb }) => {
+    await setDoc(
+      doc(campusDb, 'users', email),
+      {
+        name,
+        email,
+        role: 'admin',
+        status: 'Active',
+        tenantId: cleanSlug,
+        tenantAccess: [cleanSlug],
+        createdBy: String(ownerEmail || '').toLowerCase(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+  });
+
   await setDoc(
-    doc(db, 'users', email),
+    doc(controlDb, 'tenants', cleanSlug, 'admins', email),
     {
       name,
       email,
       role: 'admin',
       status: 'Active',
       tenantId: cleanSlug,
-      tenantAccess: [cleanSlug],
       createdBy: String(ownerEmail || '').toLowerCase(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
@@ -437,72 +518,53 @@ export async function establishTenantAdmin(tenantSlug, adminData, ownerEmail) {
     { merge: true }
   );
 
-  if (cleanSlug !== 'default') {
-    await updateDoc(doc(db, 'tenants', cleanSlug), {
-      adminEmails: arrayUnion(email),
-      updatedAt: serverTimestamp()
-    }).catch(() => {});
-  }
+  await updateDoc(doc(controlDb, 'tenants', cleanSlug), {
+    adminEmails: arrayUnion(email),
+    updatedAt: serverTimestamp()
+  }).catch(() => {});
 
   return { email, name, tenantId: cleanSlug };
 }
 
-export async function setTenantAdminActive(email, active) {
+export async function setTenantAdminActive(email, active, tenantSlug = null) {
+  const controlDb = requireOwnerDb();
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!cleanEmail) return;
-  await updateDoc(doc(db, 'users', cleanEmail), {
-    role: active ? 'admin' : 'revoked',
-    status: active ? 'Active' : 'Terminated',
-    updatedAt: serverTimestamp()
-  });
+
+  if (tenantSlug && tenantSlug !== 'default') {
+    const cleanSlug = sanitizeTenantSlug(tenantSlug);
+    await updateDoc(doc(controlDb, 'tenants', cleanSlug, 'admins', cleanEmail), {
+      role: active ? 'admin' : 'revoked',
+      status: active ? 'Active' : 'Terminated',
+      updatedAt: serverTimestamp()
+    }).catch(() => {});
+
+    const tenantSnap = await getDoc(doc(controlDb, 'tenants', cleanSlug));
+    const tenantFbConfig = tenantSnap.exists() ? tenantSnap.data()?.firebaseConfig : null;
+    if (isValidCampusFirebaseConfig(tenantFbConfig)) {
+      await withIsolatedCampusFirebase(tenantFbConfig, async ({ db: campusDb }) => {
+        await updateDoc(doc(campusDb, 'users', cleanEmail), {
+          role: active ? 'admin' : 'revoked',
+          status: active ? 'Active' : 'Terminated',
+          updatedAt: serverTimestamp()
+        });
+      }).catch(() => {});
+    }
+  }
 }
 
 export async function fetchPlatformMetrics(tenants = []) {
-  const todayStr = new Date().toISOString().split('T')[0];
-
-  let activeAdmins = 0;
-  try {
-    const adminSnap = await getCountFromServer(query(collection(db, 'users'), where('role', '==', 'admin')));
-    activeAdmins = adminSnap.data().count;
-  } catch {
-    activeAdmins = 0;
-  }
-
-  const partitionKeys = new Set(['default', ...tenants.map((t) => t.id).filter(Boolean)]);
-  let totalBuses = 0;
-  let totalStudents = 0;
-  let todayBoardings = 0;
-
-  await Promise.all(
-    Array.from(partitionKeys).map(async (key) => {
-      try {
-        const busCol = key === 'default' ? collection(db, 'buses') : collection(db, 'tenants', key, 'buses');
-        const stuCol = key === 'default' ? collection(db, 'students') : collection(db, 'tenants', key, 'students');
-        const boardCol =
-          key === 'default' ? collection(db, 'daily_boardings') : collection(db, 'tenants', key, 'daily_boardings');
-
-        const [busCnt, stuCnt, boardCnt] = await Promise.all([
-          getCountFromServer(busCol).then((s) => s.data().count).catch(() => 0),
-          getCountFromServer(stuCol).then((s) => s.data().count).catch(() => 0),
-          getCountFromServer(query(boardCol, where('date', '==', todayStr)))
-            .then((s) => s.data().count)
-            .catch(() => 0)
-        ]);
-        totalBuses += busCnt;
-        totalStudents += stuCnt;
-        todayBoardings += boardCnt;
-      } catch {
-        // ignore inactive/missing subcollections
-      }
-    })
+  const activeAdmins = tenants.reduce(
+    (sum, t) => sum + (Array.isArray(t.adminEmails) ? t.adminEmails.length : 0),
+    0
   );
 
   return {
     totalTenants: tenants.length,
     activeTenants: tenants.filter((t) => (t.status || 'active') === 'active').length,
     activeAdmins,
-    totalBuses,
-    totalStudents,
-    todayBoardings
+    totalBuses: 0,
+    totalStudents: 0,
+    todayBoardings: 0
   };
 }

@@ -11,21 +11,34 @@ import { useTenant } from '../../contexts/TenantContext';
 import { getHomePathForRole } from '../../config/navigation';
 
 export function AppShell({ allowedRole }) {
-  const { isAuthenticated, role, tenantId, loading, logout } = useAuth();
+  const {
+    isAuthenticated,
+    role,
+    tenantId,
+    loading,
+    logout,
+    isOwnerFirebaseConfigured,
+    ownerAuthenticated,
+    ownerRole,
+    ownerLoading
+  } = useAuth();
   const { tenantKey, tenantStatus, tenantNotFound, isSubdomainLocked, changeTenant } = useTenant();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const location = useLocation();
 
-  const isOwner = role === 'owner' || role === 'superadmin';
+  const isOwnerPortal = allowedRole === 'owner';
+  const effectiveLoading = isOwnerPortal ? ownerLoading : loading;
+  const effectiveRole = isOwnerPortal ? ownerRole : role;
+  const isOwner = effectiveRole === 'owner' || effectiveRole === 'superadmin';
 
   // Keep non-owner session synchronized with their authoritative Firestore tenant partition
   useEffect(() => {
-    if (isAuthenticated && role && !isOwner && !isSubdomainLocked && tenantId && tenantKey !== tenantId) {
+    if (!isOwnerPortal && isAuthenticated && role && !isOwner && !isSubdomainLocked && tenantId && tenantKey !== tenantId) {
       changeTenant(tenantId).catch((err) => console.error('Tenant sync error:', err));
     }
-  }, [isAuthenticated, role, isOwner, isSubdomainLocked, tenantId, tenantKey, changeTenant]);
+  }, [isOwnerPortal, isAuthenticated, role, isOwner, isSubdomainLocked, tenantId, tenantKey, changeTenant]);
 
-  if (loading) {
+  if (effectiveLoading) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="flex flex-col items-center gap-2.5">
@@ -36,9 +49,16 @@ export function AppShell({ allowedRole }) {
     );
   }
 
-  // Zero-Trust Guard: Both authenticated Firebase user AND verified non-revoked Firestore role are required
-  if (!isAuthenticated || !role || role === 'revoked') {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+  // Isolated Owner Control-Plane Gate: requires dedicated Owner Firebase + Owner session
+  if (isOwnerPortal) {
+    if (!isOwnerFirebaseConfigured || !ownerAuthenticated || !isOwner) {
+      return <Navigate to="/owner/login" state={{ from: location }} replace />;
+    }
+  } else {
+    // Zero-Trust Campus Guard: Both authenticated Firebase user AND verified non-revoked Firestore role are required
+    if (!isAuthenticated || !role || role === 'revoked') {
+      return <Navigate to="/login" state={{ from: location }} replace />;
+    }
   }
 
   // Subdomain Isolation Guard: Prevent a campus user from accessing another subdomain's workspace
@@ -94,8 +114,8 @@ export function AppShell({ allowedRole }) {
     return actual === expected;
   };
 
-  if (allowedRole && !isRoleAllowed(allowedRole, role)) {
-    return <Navigate to={getHomePathForRole(role)} replace />;
+  if (allowedRole && !isRoleAllowed(allowedRole, effectiveRole)) {
+    return <Navigate to={getHomePathForRole(effectiveRole)} replace />;
   }
 
   return (

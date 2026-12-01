@@ -7,16 +7,25 @@ import { useTenant } from '../../contexts/TenantContext';
 import { getNavGroupsForRole } from '../../config/navigation';
 
 export function Sidebar({ isOpen, onClose }) {
-  const { role, profile, logout } = useAuth();
+  const { role, profile, logout, ownerRole, ownerProfile, ownerLogout } = useAuth();
   const { branding } = useTenant();
   const location = useLocation();
   const [pendingPath, setPendingPath] = useState(null);
+
+  const isOwnerRoute = location.pathname.startsWith('/owner');
+  const activeRole = isOwnerRoute ? ownerRole : role;
+  const activeProfile = isOwnerRoute ? ownerProfile : profile;
 
   useEffect(() => {
     setPendingPath(null);
   }, [location.pathname]);
 
   const handleLogout = async () => {
+    if (isOwnerRoute) {
+      await ownerLogout();
+      window.location.replace('/owner/login');
+      return;
+    }
     if (typeof window !== 'undefined' && window.CambusCache && typeof window.CambusCache.clearAll === 'function') {
       window.CambusCache.clearAll();
     }
@@ -31,7 +40,7 @@ export function Sidebar({ isOpen, onClose }) {
     if (onClose) onClose();
   };
 
-  const navGroups = getNavGroupsForRole(role);
+  const navGroups = getNavGroupsForRole(activeRole);
 
   return (
     <>
@@ -113,14 +122,14 @@ export function Sidebar({ isOpen, onClose }) {
         <div className="px-4 py-4 border-t border-slate-100 shrink-0 bg-slate-50/60">
           <div className="flex items-center gap-3 px-1 mb-3">
             <div className="w-8 h-8 rounded-xl bg-slate-200/80 flex items-center justify-center text-xs font-bold text-slate-700 shrink-0 border border-white">
-              {profile?.name ? profile.name.charAt(0).toUpperCase() : 'U'}
+              {activeProfile?.name ? activeProfile.name.charAt(0).toUpperCase() : 'U'}
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-xs font-bold text-slate-800 truncate">
-                {profile?.name || 'User'}
+                {activeProfile?.name || 'User'}
               </p>
               <p className="text-[11px] font-medium text-slate-500 truncate">
-                {profile?.email || `${role}@cambus`}
+                {activeProfile?.email || `${activeRole}@cambus`}
               </p>
             </div>
           </div>

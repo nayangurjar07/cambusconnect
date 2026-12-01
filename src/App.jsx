@@ -42,6 +42,7 @@ import { AdminHelpDesk } from './pages/admin/HelpDesk';
 import { AdminSettings } from './pages/admin/Settings';
 
 // Owner pages
+import { OwnerLogin } from './pages/owner/OwnerLogin';
 import { OwnerDashboard } from './pages/owner/Dashboard';
 import { OwnerSettings } from './pages/owner/Settings';
 
@@ -123,7 +124,8 @@ export function App() {
                 <Route path="settings" element={<AdminSettings />} />
               </Route>
 
-              {/* Owner Portal */}
+              {/* Owner Portal (Isolated Control-Plane Firebase) */}
+              <Route path="/owner/login" element={<OwnerLogin />} />
               <Route path="/owner" element={<AppShell allowedRole="owner" />}>
                 <Route index element={<Navigate to="/owner/dashboard" replace />} />
                 <Route path="dashboard" element={<OwnerDashboard />} />

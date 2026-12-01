@@ -14,7 +14,10 @@ import { getPageMetaForPath, getNavGroupsForRole, getHomePathForRole } from '../
 export function Topbar({ onOpenSidebar }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { role, profile, logout } = useAuth();
+  const { role: campusRole, profile: campusProfile, logout, ownerRole, ownerProfile, ownerLogout } = useAuth();
+  const isOwnerRoute = location.pathname.startsWith('/owner');
+  const role = isOwnerRoute ? ownerRole : campusRole;
+  const profile = isOwnerRoute ? ownerProfile : campusProfile;
   const { tenant, tenantKey, changeTenant, allTenants } = useTenant();
   const { showSuccess } = useToast();
 
@@ -76,6 +79,12 @@ export function Topbar({ onOpenSidebar }) {
 
   const handleSignOut = async () => {
     closeAllDropdowns();
+    if (isOwnerRoute) {
+      await ownerLogout();
+      showSuccess("Signed out of Owner Console");
+      window.location.replace('/owner/login');
+      return;
+    }
     if (typeof window !== 'undefined' && window.CambusCache && typeof window.CambusCache.clearAll === 'function') {
       window.CambusCache.clearAll();
     }

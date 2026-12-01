@@ -11,6 +11,10 @@ import {
   auth,
   onAuthStateChanged,
   db,
+  ownerAuth,
+  ownerDb,
+  isOwnerFirebaseConfigured,
+  signInWithEmailAndPassword,
   doc,
   getDoc,
   setDoc,
@@ -31,6 +35,12 @@ export function AuthProvider({ children }) {
   const [profile, setProfile] = useState(null);
   const [role, setRole] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  // Dedicated Owner Control-Plane Auth (isolated from campus Firebase)
+  const [ownerUser, setOwnerUser] = useState(null);
+  const [ownerProfile, setOwnerProfile] = useState(null);
+  const [ownerRole, setOwnerRole] = useState(null);
+  const [ownerLoading, setOwnerLoading] = useState(isOwnerFirebaseConfigured);
 
   const profileUnsubRef = useRef(null);
 
@@ -188,6 +198,58 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
+  // Dedicated Owner Control-Plane Auth Listener (never touches campus Firebase)
+  useEffect(() => {
+    if (!isOwnerFirebaseConfigured || !ownerAuth || !ownerDb) {
+      setOwnerUser(null);
+      setOwnerProfile(null);
+      setOwnerRole(null);
+      setOwnerLoading(false);
+      return;
+    }
+
+    const unsub = onAuthStateChanged(ownerAuth, async (fbUser) => {
+      if (!fbUser) {
+        setOwnerUser(null);
+        setOwnerProfile(null);
+        setOwnerRole(null);
+        setOwnerDirectoryEnabled?.(false);
+        setOwnerLoading(false);
+        return;
+      }
+
+      const email = (fbUser.email || '').toLowerCase().trim();
+      try {
+        const snap = await getDoc(doc(ownerDb, 'users', email));
+        const data = snap.exists() ? snap.data() : null;
+        const resolvedRole = String(data?.role || '').toLowerCase().trim();
+        const status = String(data?.status || 'Active').trim();
+        if (data && (resolvedRole === 'owner' || resolvedRole === 'superadmin') && status !== 'Terminated' && status !== 'Suspended') {
+          setOwnerUser(fbUser);
+          setOwnerProfile({ ...data, email, role: resolvedRole });
+          setOwnerRole(resolvedRole);
+          setOwnerDirectoryEnabled?.(true);
+        } else {
+          await firebaseSignOut(ownerAuth).catch(() => {});
+          setOwnerUser(null);
+          setOwnerProfile(null);
+          setOwnerRole(null);
+          setOwnerDirectoryEnabled?.(false);
+        }
+      } catch (err) {
+        console.warn('[AuthContext] Owner profile lookup error:', err);
+        setOwnerUser(null);
+        setOwnerProfile(null);
+        setOwnerRole(null);
+        setOwnerDirectoryEnabled?.(false);
+      } finally {
+        setOwnerLoading(false);
+      }
+    });
+
+    return () => unsub();
+  }, [setOwnerDirectoryEnabled]);
+
   // Push fresh Firebase ID token to native Android background service
   useEffect(() => {
     if (typeof window === 'undefined' || !window.CambusBridge?.updateAuthToken || !currentUser) return;
@@ -243,6 +305,37 @@ export function AuthProvider({ children }) {
     clearSessionState();
   };
 
+  const ownerLogin = async (email, password) => {
+    if (!isOwnerFirebaseConfigured || !ownerAuth || !ownerDb) {
+      throw new Error('Dedicated Owner Firebase is not configured yet. Add VITE_OWNER_FIREBASE_* first.');
+    }
+    const cleanEmail = String(email || '').toLowerCase().trim();
+    const cred = await signInWithEmailAndPassword(ownerAuth, cleanEmail, password);
+    const snap = await getDoc(doc(ownerDb, 'users', cleanEmail));
+    const data = snap.exists() ? snap.data() : null;
+    const resolvedRole = String(data?.role || '').toLowerCase().trim();
+    if (!data || !['owner', 'superadmin'].includes(resolvedRole)) {
+      await firebaseSignOut(ownerAuth).catch(() => {});
+      throw new Error('Access Denied: Account does not have Platform Owner privileges in the Owner Firebase.');
+    }
+    const hydrated = { ...data, email: cleanEmail, role: resolvedRole };
+    setOwnerUser(cred.user);
+    setOwnerProfile(hydrated);
+    setOwnerRole(resolvedRole);
+    setOwnerDirectoryEnabled?.(true);
+    return { user: cred.user, profile: hydrated };
+  };
+
+  const ownerLogout = async () => {
+    if (ownerAuth) {
+      await firebaseSignOut(ownerAuth).catch(() => {});
+    }
+    setOwnerUser(null);
+    setOwnerProfile(null);
+    setOwnerRole(null);
+    setOwnerDirectoryEnabled?.(false);
+  };
+
   const refreshProfile = async () => {
     if (!currentUser?.email) return;
     try {
@@ -275,7 +368,15 @@ export function AuthProvider({ children }) {
         login,
         loginGoogle,
         logout,
-        refreshProfile
+        refreshProfile,
+        isOwnerFirebaseConfigured,
+        ownerUser,
+        ownerProfile,
+        ownerRole,
+        ownerAuthenticated: Boolean(ownerUser && (ownerRole === 'owner' || ownerRole === 'superadmin')),
+        ownerLoading,
+        ownerLogin,
+        ownerLogout
       }}
     >
       {children}

@@ -40,12 +40,22 @@ const INITIAL_TENANT_FORM = {
   adminName: '',
   adminEmail: '',
   adminPassword: '',
-  linkExistingAdmin: false
+  linkExistingAdmin: false,
+  firebaseConfig: {
+    apiKey: '',
+    authDomain: '',
+    projectId: '',
+    storageBucket: '',
+    messagingSenderId: '',
+    appId: '',
+    databaseURL: ''
+  }
 };
 
 export function OwnerDashboard() {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { ownerProfile } = useAuth();
+  const user = ownerProfile;
   const { allTenantsList, tenantKey, changeTenant } = useTenant();
   const { showSuccess, showError } = useToast();
 
@@ -222,7 +232,7 @@ export function OwnerDashboard() {
             : `Campus "${confirmState.tenant.shortName}" reactivated.`
         );
       } else if (confirmState.type === 'admin-status') {
-        await setTenantAdminActive(confirmState.admin.email, confirmState.active);
+        await setTenantAdminActive(confirmState.admin.email, confirmState.active, adminModalTenant?.id);
         showSuccess(
           confirmState.active
             ? `Restored admin access for ${confirmState.admin.email}.`
@@ -588,6 +598,101 @@ export function OwnerDashboard() {
                 placeholder="e.g. transit.university.edu"
                 value={formData.customDomain}
                 onChange={(e) => setFormData({ ...formData, customDomain: e.target.value })}
+              />
+            </div>
+
+            {/* Dedicated Institute Firebase Configuration */}
+            <div className="pt-3 border-t border-slate-200 space-y-3">
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Dedicated Institute Firebase Configuration
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Each institute must use its own separate Firebase project. Existing campus Firebases cannot be reused.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Firebase Project ID"
+                  placeholder="e.g. pimr-cambus-prod"
+                  value={formData.firebaseConfig.projectId}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      firebaseConfig: { ...formData.firebaseConfig, projectId: e.target.value }
+                    })
+                  }
+                  required
+                />
+                <Input
+                  label="Firebase API Key"
+                  placeholder="AIzaSy..."
+                  value={formData.firebaseConfig.apiKey}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      firebaseConfig: { ...formData.firebaseConfig, apiKey: e.target.value }
+                    })
+                  }
+                  required
+                />
+                <Input
+                  label="Auth Domain"
+                  placeholder="e.g. pimr-cambus-prod.firebaseapp.com"
+                  value={formData.firebaseConfig.authDomain}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      firebaseConfig: { ...formData.firebaseConfig, authDomain: e.target.value }
+                    })
+                  }
+                  required
+                />
+                <Input
+                  label="App ID"
+                  placeholder="1:123456789:web:abcdef"
+                  value={formData.firebaseConfig.appId}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      firebaseConfig: { ...formData.firebaseConfig, appId: e.target.value }
+                    })
+                  }
+                  required
+                />
+                <Input
+                  label="Storage Bucket (optional)"
+                  placeholder="e.g. pimr-cambus-prod.firebasestorage.app"
+                  value={formData.firebaseConfig.storageBucket}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      firebaseConfig: { ...formData.firebaseConfig, storageBucket: e.target.value }
+                    })
+                  }
+                />
+                <Input
+                  label="Messaging Sender ID (optional)"
+                  placeholder="e.g. 1234567890"
+                  value={formData.firebaseConfig.messagingSenderId}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      firebaseConfig: { ...formData.firebaseConfig, messagingSenderId: e.target.value }
+                    })
+                  }
+                />
+              </div>
+              <Input
+                label="Realtime Database URL (optional)"
+                placeholder="https://pimr-cambus-prod-default-rtdb.firebaseio.com"
+                value={formData.firebaseConfig.databaseURL}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    firebaseConfig: { ...formData.firebaseConfig, databaseURL: e.target.value }
+                  })
+                }
               />
             </div>
 

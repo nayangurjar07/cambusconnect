@@ -12,7 +12,7 @@ import { Badge } from '../../components/ui/Badge';
 import { Tabs } from '../../components/ui/Tabs';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { fetchBackendMapsKey, updateBackendMapsKey } from '../../services/googleMaps';
-import { auth } from '../../config/firebase';
+import { auth, ownerAuth, ownerFirebaseConfig, isOwnerFirebaseConfigured } from '../../config/firebase';
 
 /** Masked value helper — shows last 4 chars only */
 function maskSecret(val = '') {
@@ -37,13 +37,13 @@ export function OwnerSettings() {
   const [showTelematicsKey, setShowTelematicsKey] = useState(false);
   const [showTelematicsSecret, setShowTelematicsSecret] = useState(false);
 
-  // ── Firebase Info (read-only display) ────────────────────
+  // ── Firebase Info (read-only display for Owner Control Plane) ──
   const firebaseConfig = {
-    projectId: import.meta.env?.VITE_FIREBASE_PROJECT_ID || '—',
-    authDomain: import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN || '—',
-    storageBucket: import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET || '—',
-    messagingSenderId: import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID || '—',
-    appId: import.meta.env?.VITE_FIREBASE_APP_ID || '—',
+    projectId: ownerFirebaseConfig.projectId || 'Not configured yet',
+    authDomain: ownerFirebaseConfig.authDomain || '—',
+    storageBucket: ownerFirebaseConfig.storageBucket || '—',
+    messagingSenderId: ownerFirebaseConfig.messagingSenderId || '—',
+    appId: ownerFirebaseConfig.appId || '—',
   };
 
   // Load live Maps key from backend on mount
@@ -291,7 +291,9 @@ export function OwnerSettings() {
                   Firebase Project Configuration
                 </h3>
               </div>
-              <Badge variant="success" dot className="shrink-0">Live</Badge>
+              <Badge variant={isOwnerFirebaseConfigured ? 'success' : 'warning'} dot className="shrink-0">
+                {isOwnerFirebaseConfigured ? 'Owner Firebase Live' : 'Pending Setup'}
+              </Badge>
             </div>
 
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-start gap-3">
@@ -312,7 +314,7 @@ export function OwnerSettings() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-3 py-2.5">
                 <span className="text-xs font-semibold text-slate-500 sm:w-44 shrink-0">API Key</span>
                 <code className="text-xs font-mono text-slate-400 bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200 truncate w-full sm:w-auto sm:max-w-[260px]">
-                  {maskSecret(import.meta.env?.VITE_FIREBASE_API_KEY || '')}
+                  {maskSecret(ownerFirebaseConfig.apiKey || '')}
                 </code>
               </div>
             </div>

@@ -6,10 +6,14 @@ import { useAuth } from '../../contexts/AuthContext';
 import { getBottomTabsForRole, getNavGroupsForRole } from '../../config/navigation';
 
 export function MobileNav() {
-  const { role, profile, logout } = useAuth();
+  const { role: campusRole, profile: campusProfile, logout, ownerRole, ownerProfile, ownerLogout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+
+  const isOwnerRoute = location.pathname.startsWith('/owner');
+  const role = isOwnerRoute ? ownerRole : campusRole;
+  const profile = isOwnerRoute ? ownerProfile : campusProfile;
 
   const navItems = getBottomTabsForRole(role);
   const navGroups = getNavGroupsForRole(role);
@@ -35,6 +39,11 @@ export function MobileNav() {
 
   const handleSignOut = async () => {
     setMenuOpen(false);
+    if (isOwnerRoute) {
+      await ownerLogout();
+      window.location.replace('/owner/login');
+      return;
+    }
     if (typeof window !== 'undefined' && window.CambusCache && typeof window.CambusCache.clearAll === 'function') {
       window.CambusCache.clearAll();
     }

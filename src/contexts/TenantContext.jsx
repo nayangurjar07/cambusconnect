@@ -3,6 +3,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import {
   getActiveTenant,
   setActiveTenantKey,
+  switchTenant,
   resolveTenantSubdomain,
   sanitizeTenantSlug
 } from '../config/firebase';
@@ -65,6 +66,9 @@ export function TenantProvider({ children }) {
           setTenant(makeFallbackTenant(tenantKey));
         } else {
           setTenantNotFound(false);
+          if (tenantKey !== 'default' && docData.firebaseConfig) {
+            switchTenant(tenantKey, docData.firebaseConfig).catch(() => {});
+          }
           setTenant({
             ...makeFallbackTenant(tenantKey),
             ...docData,
