@@ -75,7 +75,9 @@ export function getPrimaryEnvMetadata() {
     slug,
     shortName: inferredShort || 'CAMPUS',
     name: displayName,
-    emailDomains: envDomain ? [envDomain] : []
+    emailDomains: envDomain ? [envDomain] : [],
+    defaultAdminEmail: String(import.meta.env.VITE_DEFAULT_TENANT_ADMIN_EMAIL || '').trim().toLowerCase(),
+    defaultAdminName: String(import.meta.env.VITE_DEFAULT_TENANT_ADMIN_NAME || '').trim()
   };
 }
 
@@ -411,6 +413,14 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
       autoVerifyBoardings: true
     },
     adminEmails: [adminEmail],
+    adminDirectory: {
+      [adminEmail]: {
+        name: adminName,
+        email: adminEmail,
+        role: 'admin',
+        status: 'Active'
+      }
+    },
     createdBy: String(ownerEmail || '').toLowerCase(),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
@@ -418,7 +428,7 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
 
   await setDoc(tenantRef, tenantRecord);
 
-  // Mirror admin record in Owner Control-Plane for directory management
+  // Mirror admin record in Owner Control-Plane subcollection when permitted
   await setDoc(
     doc(controlDb, 'tenants', slug, 'admins', adminEmail),
     {
@@ -432,7 +442,7 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
       updatedAt: serverTimestamp()
     },
     { merge: true }
-  );
+  ).catch(() => {});
 
   return { tenant: tenantRecord, adminEmail };
 }
@@ -530,11 +540,15 @@ export async function ensureExistingPrimaryTenantSynced(ownerEmail = '') {
 
   if (existingTargetDoc) {
     const cur = existingTargetDoc.data() || {};
+    const hasNoAdmins = !Array.isArray(cur.adminEmails) || cur.adminEmails.length === 0;
+    const needsSeedDefaultAdmin =
+      Boolean(meta.defaultAdminEmail) && hasNoAdmins && !cur.primaryAdminSeeded;
     const needsHeal =
       cur.name === defaultCampusFirebaseConfig.projectId ||
       cur.shortName === 'CAMBUS' ||
       !Array.isArray(cur.emailDomains) ||
-      cur.emailDomains.length === 0;
+      cur.emailDomains.length === 0 ||
+      needsSeedDefaultAdmin;
 
     if (!needsHeal) return false;
 
@@ -543,6 +557,22 @@ export async function ensureExistingPrimaryTenantSynced(ownerEmail = '') {
     const healedShort = !cur.shortName || cur.shortName === 'CAMBUS' ? branding.shortName : cur.shortName;
     const healedDomains =
       Array.isArray(cur.emailDomains) && cur.emailDomains.length > 0 ? cur.emailDomains : emailDomains;
+
+    const nextAdminPatch = needsSeedDefaultAdmin
+      ? {
+          adminEmails: [meta.defaultAdminEmail],
+          adminDirectory: {
+            ...(cur.adminDirectory || {}),
+            [meta.defaultAdminEmail]: {
+              name: meta.defaultAdminName || `${healedShort} Admin`,
+              email: meta.defaultAdminEmail,
+              role: 'admin',
+              status: 'Active'
+            }
+          },
+          primaryAdminSeeded: true
+        }
+      : {};
 
     await updateDoc(doc(ownerDb, 'tenants', targetSlug), {
       name: healedName,
@@ -555,14 +585,43 @@ export async function ensureExistingPrimaryTenantSynced(ownerEmail = '') {
         shortName: healedShort,
         colors: cur.branding?.colors || branding.colors
       },
+      ...nextAdminPatch,
       updatedAt: serverTimestamp()
     });
+
+    if (needsSeedDefaultAdmin) {
+      await setDoc(
+        doc(ownerDb, 'tenants', targetSlug, 'admins', meta.defaultAdminEmail),
+        {
+          name: meta.defaultAdminName || `${healedShort} Admin`,
+          email: meta.defaultAdminEmail,
+          role: 'admin',
+          status: 'Active',
+          tenantId: targetSlug,
+          syncedBy: String(ownerEmail || '').toLowerCase(),
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
     return true;
   }
 
   if (existingMatchingDoc) {
     return false;
   }
+
+  const initialAdminEmails = meta.defaultAdminEmail ? [meta.defaultAdminEmail] : [];
+  const initialAdminDir = meta.defaultAdminEmail
+    ? {
+        [meta.defaultAdminEmail]: {
+          name: meta.defaultAdminName || `${branding.shortName} Admin`,
+          email: meta.defaultAdminEmail,
+          role: 'admin',
+          status: 'Active'
+        }
+      }
+    : {};
 
   await setDoc(
     doc(ownerDb, 'tenants', targetSlug),
@@ -583,13 +642,31 @@ export async function ensureExistingPrimaryTenantSynced(ownerEmail = '') {
         passLockoutMinutes: 240,
         autoVerifyBoardings: true
       },
-      adminEmails: [],
+      adminEmails: initialAdminEmails,
+      adminDirectory: initialAdminDir,
+      primaryAdminSeeded: Boolean(meta.defaultAdminEmail),
       createdBy: String(ownerEmail || '').toLowerCase(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     },
     { merge: true }
   );
+
+  if (meta.defaultAdminEmail) {
+    await setDoc(
+      doc(ownerDb, 'tenants', targetSlug, 'admins', meta.defaultAdminEmail),
+      {
+        name: meta.defaultAdminName || `${branding.shortName} Admin`,
+        email: meta.defaultAdminEmail,
+        role: 'admin',
+        status: 'Active',
+        tenantId: targetSlug,
+        syncedBy: String(ownerEmail || '').toLowerCase(),
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    ).catch(() => {});
+  }
 
   return true;
 }
@@ -715,20 +792,81 @@ export function subscribeToTenantAdmins(tenantSlug, onUpdate, onError) {
     return () => {};
   }
   const cleanSlug = sanitizeTenantSlug(tenantSlug) || 'default';
-  const q = collection(ownerDb, 'tenants', cleanSlug, 'admins');
-  return onSnapshot(
-    q,
+  let subDocs = [];
+  let parentData = null;
+
+  const emitMerged = () => {
+    const byEmail = new Map();
+
+    // 1. Seed from parent tenant's adminEmails + adminDirectory
+    const dir = parentData?.adminDirectory && typeof parentData.adminDirectory === 'object'
+      ? parentData.adminDirectory
+      : {};
+    const emailList = Array.isArray(parentData?.adminEmails) ? parentData.adminEmails : [];
+    emailList.forEach((rawEmail) => {
+      const em = String(rawEmail || '').trim().toLowerCase();
+      if (!em) return;
+      const entry = dir[em] || {};
+      byEmail.set(em, {
+        id: em,
+        name: entry.name || em.split('@')[0],
+        email: em,
+        role: entry.role || 'admin',
+        status: entry.status || 'Active'
+      });
+    });
+    Object.entries(dir).forEach(([rawKey, entry]) => {
+      if (!entry || typeof entry !== 'object') return;
+      const em = String(entry.email || rawKey || '').trim().toLowerCase();
+      if (!em) return;
+      byEmail.set(em, {
+        id: em,
+        name: entry.name || em.split('@')[0],
+        email: em,
+        role: entry.role || 'admin',
+        status: entry.status || 'Active'
+      });
+    });
+
+    // 2. Merge live subcollection documents when present
+    subDocs.forEach((u) => {
+      const em = String(u.email || u.id || '').trim().toLowerCase();
+      if (!em) return;
+      if (!['admin', 'revoked'].includes(String(u.role || '').toLowerCase())) return;
+      byEmail.set(em, { ...(byEmail.get(em) || {}), ...u, id: em, email: em });
+    });
+
+    const merged = Array.from(byEmail.values());
+    merged.sort((a, b) => (a.name || a.email || '').localeCompare(b.name || b.email || ''));
+    onUpdate(merged);
+  };
+
+  const unsubParent = onSnapshot(
+    doc(ownerDb, 'tenants', cleanSlug),
     (snap) => {
-      const admins = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .filter((u) => ['admin', 'revoked'].includes(String(u.role || '').toLowerCase()));
-      admins.sort((a, b) => (a.name || a.email || '').localeCompare(b.name || b.email || ''));
-      onUpdate(admins);
+      parentData = snap.exists() ? snap.data() : null;
+      emitMerged();
     },
     (err) => {
       if (onError) onError(err);
     }
   );
+
+  const unsubSub = onSnapshot(
+    collection(ownerDb, 'tenants', cleanSlug, 'admins'),
+    (snap) => {
+      subDocs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      emitMerged();
+    },
+    () => {
+      // Subcollection read may not be permitted under stricter rules; parent directory still populates cleanly
+    }
+  );
+
+  return () => {
+    unsubParent();
+    unsubSub();
+  };
 }
 
 export async function establishTenantAdmin(tenantSlug, adminData, ownerEmail) {
@@ -747,7 +885,8 @@ export async function establishTenantAdmin(tenantSlug, adminData, ownerEmail) {
   }
 
   const tenantSnap = await getDoc(doc(controlDb, 'tenants', cleanSlug));
-  const tenantFbConfig = tenantSnap.exists() ? tenantSnap.data()?.firebaseConfig : null;
+  const existingData = tenantSnap.exists() ? tenantSnap.data() : {};
+  const tenantFbConfig = existingData?.firebaseConfig || null;
   if (!isValidCampusFirebaseConfig(tenantFbConfig)) {
     throw new Error('This institute does not have a dedicated Firebase configuration attached yet.');
   }
@@ -775,6 +914,22 @@ export async function establishTenantAdmin(tenantSlug, adminData, ownerEmail) {
     });
   }
 
+  const nextDir = {
+    ...(existingData.adminDirectory || {}),
+    [email]: {
+      name,
+      email,
+      role: 'admin',
+      status: 'Active'
+    }
+  };
+
+  await updateDoc(doc(controlDb, 'tenants', cleanSlug), {
+    adminEmails: arrayUnion(email),
+    adminDirectory: nextDir,
+    updatedAt: serverTimestamp()
+  });
+
   await setDoc(
     doc(controlDb, 'tenants', cleanSlug, 'admins', email),
     {
@@ -788,12 +943,7 @@ export async function establishTenantAdmin(tenantSlug, adminData, ownerEmail) {
       updatedAt: serverTimestamp()
     },
     { merge: true }
-  );
-
-  await updateDoc(doc(controlDb, 'tenants', cleanSlug), {
-    adminEmails: arrayUnion(email),
-    updatedAt: serverTimestamp()
-  }).catch(() => {});
+  ).catch(() => {});
 
   return { email, name, tenantId: cleanSlug };
 }
@@ -814,7 +964,8 @@ export async function syncExistingCampusAdmins(tenantSlug, campusAdminEmail, cam
   }
 
   const tenantSnap = await getDoc(doc(controlDb, 'tenants', cleanSlug));
-  const tenantFbConfig = tenantSnap.exists() ? tenantSnap.data()?.firebaseConfig : null;
+  const existingData = tenantSnap.exists() ? tenantSnap.data() : {};
+  const tenantFbConfig = existingData?.firebaseConfig || null;
   if (!isValidCampusFirebaseConfig(tenantFbConfig)) {
     throw new Error('This institute does not have a Firebase configuration attached.');
   }
@@ -841,6 +992,23 @@ export async function syncExistingCampusAdmins(tenantSlug, campusAdminEmail, cam
     throw new Error('No admin records found in that campus Firebase /users collection.');
   }
 
+  const nextDir = { ...(existingData.adminDirectory || {}) };
+  importedAdmins.forEach((adm) => {
+    nextDir[adm.email] = {
+      name: adm.name,
+      email: adm.email,
+      role: adm.role,
+      status: adm.status
+    };
+  });
+
+  await updateDoc(doc(controlDb, 'tenants', cleanSlug), {
+    adminEmails: arrayUnion(...importedAdmins.map((a) => a.email)),
+    adminDirectory: nextDir,
+    primaryAdminSeeded: true,
+    updatedAt: serverTimestamp()
+  });
+
   for (const adm of importedAdmins) {
     await setDoc(
       doc(controlDb, 'tenants', cleanSlug, 'admins', adm.email),
@@ -854,13 +1022,8 @@ export async function syncExistingCampusAdmins(tenantSlug, campusAdminEmail, cam
         updatedAt: serverTimestamp()
       },
       { merge: true }
-    );
+    ).catch(() => {});
   }
-
-  await updateDoc(doc(controlDb, 'tenants', cleanSlug), {
-    adminEmails: arrayUnion(...importedAdmins.map((a) => a.email)),
-    updatedAt: serverTimestamp()
-  });
 
   return importedAdmins;
 }
@@ -872,14 +1035,28 @@ export async function setTenantAdminActive(email, active, tenantSlug = null) {
 
   if (tenantSlug) {
     const cleanSlug = sanitizeTenantSlug(tenantSlug);
+    const tenantSnap = await getDoc(doc(controlDb, 'tenants', cleanSlug));
+    const existingData = tenantSnap.exists() ? tenantSnap.data() : {};
+    const curDir = { ...(existingData.adminDirectory || {}) };
+    const existingEntry = curDir[cleanEmail] || { name: cleanEmail.split('@')[0], email: cleanEmail };
+    curDir[cleanEmail] = {
+      ...existingEntry,
+      role: active ? 'admin' : 'revoked',
+      status: active ? 'Active' : 'Terminated'
+    };
+
+    await updateDoc(doc(controlDb, 'tenants', cleanSlug), {
+      adminDirectory: curDir,
+      updatedAt: serverTimestamp()
+    }).catch(() => {});
+
     await updateDoc(doc(controlDb, 'tenants', cleanSlug, 'admins', cleanEmail), {
       role: active ? 'admin' : 'revoked',
       status: active ? 'Active' : 'Terminated',
       updatedAt: serverTimestamp()
     }).catch(() => {});
 
-    const tenantSnap = await getDoc(doc(controlDb, 'tenants', cleanSlug));
-    const tenantFbConfig = tenantSnap.exists() ? tenantSnap.data()?.firebaseConfig : null;
+    const tenantFbConfig = existingData?.firebaseConfig || null;
     if (isValidCampusFirebaseConfig(tenantFbConfig)) {
       await withIsolatedCampusFirebase(tenantFbConfig, async ({ db: campusDb }) => {
         await updateDoc(doc(campusDb, 'users', cleanEmail), {
@@ -893,10 +1070,17 @@ export async function setTenantAdminActive(email, active, tenantSlug = null) {
 }
 
 export async function fetchPlatformMetrics(tenants = []) {
-  const activeAdmins = tenants.reduce(
-    (sum, t) => sum + (Array.isArray(t.adminEmails) ? t.adminEmails.length : 0),
-    0
-  );
+  const activeAdmins = tenants.reduce((sum, t) => {
+    const dirEntries =
+      t.adminDirectory && typeof t.adminDirectory === 'object' ? Object.values(t.adminDirectory) : [];
+    if (dirEntries.length > 0) {
+      return (
+        sum +
+        dirEntries.filter((a) => a && a.role !== 'revoked' && a.status !== 'Terminated').length
+      );
+    }
+    return sum + (Array.isArray(t.adminEmails) ? t.adminEmails.length : 0);
+  }, 0);
 
   return {
     totalTenants: tenants.length,
