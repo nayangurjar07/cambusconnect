@@ -44,6 +44,7 @@ import { AdminSettings } from './pages/admin/Settings';
 // Owner pages
 import { OwnerLogin } from './pages/owner/OwnerLogin';
 import { OwnerDashboard } from './pages/owner/Dashboard';
+import { OwnerTenants } from './pages/owner/Tenants';
 import { OwnerSettings } from './pages/owner/Settings';
 
 function TenantEntryRedirect() {
@@ -145,7 +146,7 @@ export function App() {
               <Route path="/owner" element={<AppShell allowedRole="owner" />}>
                 <Route index element={<Navigate to="/owner/dashboard" replace />} />
                 <Route path="dashboard" element={<OwnerDashboard />} />
-                <Route path="tenants" element={<OwnerDashboard />} />
+                <Route path="tenants" element={<OwnerTenants />} />
                 <Route path="settings" element={<OwnerSettings />} />
               </Route>
 
