@@ -26,9 +26,12 @@ import {
   subscribeToTenantAdmins,
   establishTenantAdmin,
   syncExistingCampusAdmins,
-  setTenantAdminActive
+  setTenantAdminActive,
+  getTenantAdminSummary
 } from '../../services/tenants';
 import { generateSecurePassword } from '../../services/students';
+
+const BRAND_COLOR_PRESETS = ['#2563eb', '#4f46e5', '#9333ea', '#e724eb', '#059669', '#e11d48', '#d97706'];
 
 const INITIAL_TENANT_FORM = {
   name: '',
@@ -93,8 +96,13 @@ export function OwnerTenants() {
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Manage Campus Admins Modal
-  const [adminModalTenant, setAdminModalTenant] = useState(null);
+  const [adminModalTenantId, setAdminModalTenantId] = useState(null);
+  const adminModalTenant = useMemo(
+    () => allTenantsList.find((t) => t.id === adminModalTenantId) || null,
+    [allTenantsList, adminModalTenantId]
+  );
   const [tenantAdmins, setTenantAdmins] = useState([]);
+  const [syncingPrimary, setSyncingPrimary] = useState(false);
   const [adminActionTab, setAdminActionTab] = useState('connect'); // 'connect' | 'create'
   const [connectMethod, setConnectMethod] = useState('import'); // 'import' | 'email'
   const [createdAdminReceipt, setCreatedAdminReceipt] = useState(null);
@@ -115,8 +123,22 @@ export function OwnerTenants() {
   const [confirmBusy, setConfirmBusy] = useState(false);
 
   useEffect(() => {
-    ensureExistingPrimaryTenantSynced(user?.email).catch(() => {});
+    ensureExistingPrimaryTenantSynced(user?.email).catch((err) => {
+      console.warn('[OwnerTenants] Primary tenant sync error:', err?.message);
+    });
   }, [user?.email]);
+
+  const handleManualPrimarySync = async () => {
+    setSyncingPrimary(true);
+    try {
+      const updated = await ensureExistingPrimaryTenantSynced(user?.email);
+      showSuccess(updated ? 'Synced primary institute configuration & admins.' : 'All primary institute records are already up to date.');
+    } catch (err) {
+      showError(err?.message || 'Failed syncing primary institute.');
+    } finally {
+      setSyncingPrimary(false);
+    }
+  };
 
   const openAddTenantModal = () => {
     setFormData({
@@ -150,9 +172,9 @@ export function OwnerTenants() {
   };
 
   const openAdminsModal = (t) => {
-    const hasAdmins = Array.isArray(t?.adminEmails) && t.adminEmails.length > 0;
-    setAdminModalTenant(t);
-    setAdminActionTab(hasAdmins ? 'create' : 'connect');
+    const summary = getTenantAdminSummary(t);
+    setAdminModalTenantId(t?.id || null);
+    setAdminActionTab(summary.count > 0 ? 'create' : 'connect');
     setConnectMethod('import');
     setCreatedAdminReceipt(null);
     setSyncAdminEmail('');
@@ -358,9 +380,14 @@ export function OwnerTenants() {
         title="Institutes, Firebase & Admin Keys"
         subtitle="Provision new educational institutes, configure dedicated Firebase projects, and manage Campus Administrators"
         actions={
-          <Button variant="primary" size="sm" icon={Plus} onClick={openAddTenantModal}>
-            Add Institute &amp; Admin
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" icon={RefreshCw} isLoading={syncingPrimary} onClick={handleManualPrimarySync}>
+              Sync Registry
+            </Button>
+            <Button variant="primary" size="sm" icon={Plus} onClick={openAddTenantModal}>
+              Add Institute &amp; Admin
+            </Button>
+          </div>
         }
       />
 
@@ -497,9 +524,12 @@ export function OwnerTenants() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-400">Assigned Admins:</span>
                     <span className="font-semibold text-slate-800 truncate max-w-[200px]">
-                      {Array.isArray(item.adminEmails) && item.adminEmails.length > 0
-                        ? `${item.adminEmails.length} (${item.adminEmails[0]})`
-                        : '0 configured'}
+                      {(() => {
+                        const summary = getTenantAdminSummary(item);
+                        return summary.count > 0
+                          ? `${summary.count} (${summary.emails[0]})`
+                          : '0 configured';
+                      })()}
                     </span>
                   </div>
                 </div>
@@ -676,7 +706,7 @@ export function OwnerTenants() {
                     type="color"
                     value={formData.primaryColor}
                     onChange={(e) => setFormData({ ...formData, primaryColor: e.target.value })}
-                    className="w-11 h-10 p-1 rounded-xl border border-slate-200 cursor-pointer bg-white"
+                    className="w-11 h-10 p-1 rounded-xl border border-slate-200 cursor-pointer bg-white shrink-0"
                   />
                   <input
                     type="text"
@@ -684,6 +714,20 @@ export function OwnerTenants() {
                     onChange={(e) => setFormData({ ...formData, primaryColor: e.target.value })}
                     className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono uppercase"
                   />
+                </div>
+                <div className="flex items-center gap-1.5 mt-1.5">
+                  {BRAND_COLOR_PRESETS.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => setFormData({ ...formData, primaryColor: hex })}
+                      className={`w-5 h-5 rounded-full border cursor-pointer transition-transform ${
+                        formData.primaryColor?.toLowerCase() === hex ? 'scale-110 ring-2 ring-slate-900 ring-offset-1' : 'border-slate-200 hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: hex }}
+                      title={`Use ${hex}`}
+                    />
+                  ))}
                 </div>
               </div>
               <Input
@@ -909,6 +953,21 @@ export function OwnerTenants() {
                   className="flex-1 h-[42px] px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-800"
                 />
               </div>
+              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                {BRAND_COLOR_PRESETS.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => setEditForm({ ...editForm, primaryColor: hex })}
+                    className={`w-5 h-5 rounded-full border cursor-pointer transition-transform ${
+                      editForm.primaryColor?.toLowerCase() === hex ? 'scale-110 ring-2 ring-slate-900 ring-offset-1' : 'border-slate-200 hover:scale-105'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                    title={`Apply ${hex}`}
+                  />
+                ))}
+                <span className="text-[10px] text-slate-400 ml-1">Applies to buttons, sidebar &amp; login</span>
+              </div>
             </div>
             <Input
               label="Custom Domain (optional)"
@@ -1010,7 +1069,7 @@ export function OwnerTenants() {
       {/* MODAL 3: Simple, Plain-English Campus Admins Manager */}
       <Modal
         isOpen={Boolean(adminModalTenant)}
-        onClose={() => setAdminModalTenant(null)}
+        onClose={() => setAdminModalTenantId(null)}
         title={`Campus Admins — ${adminModalTenant?.branding?.shortName || adminModalTenant?.shortName || adminModalTenant?.id || ''}`}
         subtitle="See who manages this institute, or connect / create an admin account"
         size="lg"
@@ -1184,7 +1243,7 @@ export function OwnerTenants() {
                       </div>
                     </div>
                     <div className="flex justify-end gap-2 pt-1">
-                      <Button type="button" variant="ghost" size="sm" onClick={() => setAdminModalTenant(null)}>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setAdminModalTenantId(null)}>
                         Close
                       </Button>
                       <Button type="submit" variant="primary" size="sm" icon={RefreshCw} isLoading={syncingAdmins}>
@@ -1225,7 +1284,7 @@ export function OwnerTenants() {
                       />
                     </div>
                     <div className="flex justify-end gap-2 pt-1">
-                      <Button type="button" variant="ghost" size="sm" onClick={() => setAdminModalTenant(null)}>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setAdminModalTenantId(null)}>
                         Close
                       </Button>
                       <Button type="submit" variant="primary" size="sm" icon={UserCheck} isLoading={addingAdmin}>
@@ -1318,7 +1377,7 @@ export function OwnerTenants() {
                 </div>
 
                 <div className="flex justify-end gap-2 pt-1">
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setAdminModalTenant(null)}>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setAdminModalTenantId(null)}>
                     Close
                   </Button>
                   <Button type="submit" variant="primary" size="sm" icon={UserPlus} isLoading={addingAdmin}>

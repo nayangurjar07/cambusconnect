@@ -2,7 +2,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Camera, Loader2, AlertCircle, Zap, ZapOff, SwitchCamera } from 'lucide-react';
 import jsQR from 'jsqr';
-import { db, collection, query, where, getDocs, doc, getDoc, getActiveTenantKey, tenantCollection, tenantDoc } from '../../config/firebase';
+import {
+  db,
+  collection,
+  query,
+  where,
+  getDocs,
+  doc,
+  getDoc,
+  getActiveTenantKey,
+  tenantCollection,
+  tenantDoc,
+  PRIMARY_TENANT_SLUG,
+  isDedicatedCampusFirebaseActive
+} from '../../config/firebase';
 import { incrementBusHeadcount, logBoarding } from '../../services/transit';
 import { verifyTotp } from '../../utils/crypto';
 
@@ -160,7 +173,14 @@ export function ValidateBusPassScanner({
 
       const activeTenant = getActiveTenantKey();
       const tokenTenant = String(tokenPayload?.tenantId || '').toLowerCase().trim();
-      if (tokenTenant && tokenTenant !== activeTenant) {
+      const sameCampus = (a, b) => {
+        if (!a || a === b) return true;
+        if (!isDedicatedCampusFirebaseActive()) {
+          return ['default', PRIMARY_TENANT_SLUG].includes(a) && ['default', PRIMARY_TENANT_SLUG].includes(b);
+        }
+        return false;
+      };
+      if (tokenTenant && !sameCampus(tokenTenant, activeTenant)) {
         setScanResult({
           valid: false,
           status: 'WRONG CAMPUS',
@@ -179,7 +199,8 @@ export function ValidateBusPassScanner({
         studentData = { id: studentDoc.id, ...studentDoc.data() };
       } else {
         const directDoc = await getDoc(doc(db, 'users', lookupKey.toLowerCase()));
-        if (directDoc.exists() && String(directDoc.data()?.tenantId || 'default').toLowerCase() === activeTenant) {
+        const directTenant = String(directDoc.data()?.tenantId || 'default').toLowerCase();
+        if (directDoc.exists() && sameCampus(directTenant, activeTenant)) {
           studentData = { id: directDoc.id, ...directDoc.data() };
         } else {
           // 2. Fallback query by collegeId or enrollment within tenant

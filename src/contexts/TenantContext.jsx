@@ -19,8 +19,17 @@ import {
   subscribeToTenantConfig,
   subscribeToAllTenants
 } from '../services/tenants';
+import { applyBrandThemeColor } from '../utils/theme';
 
 const TenantContext = createContext(null);
+
+function toEpochMs(ts) {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return ts;
+  if (typeof ts?.toMillis === 'function') return ts.toMillis();
+  if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
+  return 0;
+}
 
 function makeFallbackTenant(key) {
   const isPrimary = key === 'default' || key === PRIMARY_TENANT_SLUG;
@@ -50,7 +59,12 @@ export function TenantProvider({ children }) {
   const [subdomainSlug] = useState(initialResolution.slug);
   const [isSubdomainLocked] = useState(initialResolution.source === 'subdomain' || initialResolution.source === 'query');
   const [tenant, setTenant] = useState(() => makeFallbackTenant(initialKey));
-  const [tenantLoading, setTenantLoading] = useState(Boolean(initialResolution.slug && initialResolution.slug !== 'default'));
+  const isNonPrimaryInitial = Boolean(
+    initialKey && initialKey !== 'default' && initialKey !== PRIMARY_TENANT_SLUG
+  );
+  const [tenantLoading, setTenantLoading] = useState(
+    Boolean((initialResolution.slug && initialResolution.slug !== 'default') || isNonPrimaryInitial)
+  );
   const [tenantNotFound, setTenantNotFound] = useState(false);
   const [allTenantsMap, setAllTenantsMap] = useState({});
   const [allTenantsList, setAllTenantsList] = useState([]);
@@ -94,7 +108,7 @@ export function TenantProvider({ children }) {
             await switchTenant(tenantKey).catch(() => {});
           }
 
-          // Overlay local campusProfile (saved by Campus Admin in /admin/settings) if accessible
+          // Overlay local campusProfile (saved by Campus Admin in /admin/settings) ONLY when newer than Owner config
           let profileOverlay = null;
           try {
             const pSnap = await getDoc(doc(db, 'settings', 'campusProfile'));
@@ -103,14 +117,19 @@ export function TenantProvider({ children }) {
             // ignore pre-auth campus rules notice
           }
 
+          const ownerTs = toEpochMs(docData?.brandingUpdatedAt || docData?.updatedAt);
+          const profileTs = toEpochMs(profileOverlay?.brandingUpdatedAt || profileOverlay?.updatedAt);
+          const ownerHasColor = Boolean(docData?.branding?.colors?.primary);
+          const preferProfileOverlay = Boolean(profileOverlay?.branding) && (!ownerHasColor || profileTs > ownerTs);
+
           const mergedBranding = {
             ...DEFAULT_SAAS_BRANDING,
             ...(docData.branding || {}),
-            ...(profileOverlay?.branding || {}),
+            ...(preferProfileOverlay ? (profileOverlay.branding || {}) : {}),
             colors: {
               ...DEFAULT_SAAS_BRANDING.colors,
               ...(docData.branding?.colors || {}),
-              ...(profileOverlay?.branding?.colors || {})
+              ...(preferProfileOverlay ? (profileOverlay.branding?.colors || {}) : {})
             }
           };
 
@@ -182,9 +201,8 @@ export function TenantProvider({ children }) {
 
   // Apply dynamic CSS brand color variables & document title
   useEffect(() => {
-    if (tenant?.branding?.colors?.primary) {
-      document.documentElement.style.setProperty('--brand-primary', tenant.branding.colors.primary);
-    }
+    const primaryHex = tenant?.branding?.colors?.primary || DEFAULT_SAAS_BRANDING.colors.primary;
+    applyBrandThemeColor(primaryHex);
     if (tenant?.branding?.shortName && tenantKey !== 'default') {
       document.title = `${tenant.branding.shortName} · Cambus Connect`;
     } else {

@@ -327,16 +327,27 @@ export async function switchTenant(tenantKey, customFirebaseConfig = null) {
   if (clean && clean !== 'default' && isSeparateProject) {
     const appName = `Campus_${clean}`;
     const nextProjectId = String(customFirebaseConfig.projectId || '').trim();
+    const nextApiKey = String(customFirebaseConfig.apiKey || '').trim();
     const prevProjectId = String(activeCampusFirebaseConfig?.projectId || '').trim();
-    const campusApp =
-      getApps().find((a) => a.name === appName) ||
-      initializeApp(customFirebaseConfig, appName);
+    const prevApiKey = String(activeCampusFirebaseConfig?.apiKey || '').trim();
+
+    let existingApp = getApps().find((a) => a.name === appName);
+    if (
+      existingApp &&
+      (String(existingApp.options?.projectId || '').trim() !== nextProjectId ||
+        String(existingApp.options?.apiKey || '').trim() !== nextApiKey)
+    ) {
+      await deleteApp(existingApp).catch(() => {});
+      existingApp = null;
+    }
+
+    const campusApp = existingApp || initializeApp(customFirebaseConfig, appName);
     app = campusApp;
     auth = getAuth(campusApp);
     db = getFirestore(campusApp);
     activeCampusFirebaseConfig = customFirebaseConfig;
     isDedicatedCampusFirebase = true;
-    changed = nextProjectId !== prevProjectId;
+    changed = nextProjectId !== prevProjectId || nextApiKey !== prevApiKey;
   } else if (clean === 'default' || clean === PRIMARY_TENANT_SLUG || !isSeparateProject) {
     const prevDedicated = isDedicatedCampusFirebase;
     const defaultApp = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);

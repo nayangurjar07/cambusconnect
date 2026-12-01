@@ -35,6 +35,39 @@ function requireOwnerDb() {
   return ownerDb;
 }
 
+function sanitizeEmailDomains(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw || '').split(',');
+  return list
+    .map((d) =>
+      String(d || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .replace(/^@+/, '')
+        .split('/')[0]
+        .trim()
+    )
+    .filter(Boolean);
+}
+
+export function getTenantAdminSummary(tenantDoc) {
+  if (!tenantDoc) return { count: 0, emails: [] };
+  const dir = tenantDoc.adminDirectory && typeof tenantDoc.adminDirectory === 'object' ? tenantDoc.adminDirectory : null;
+  if (dir && Object.keys(dir).length > 0) {
+    const activeEntries = Object.values(dir).filter(
+      (a) => a && a.email && a.role !== 'revoked' && a.status !== 'Terminated'
+    );
+    return {
+      count: activeEntries.length,
+      emails: activeEntries.map((a) => String(a.email).toLowerCase())
+    };
+  }
+  const emails = Array.isArray(tenantDoc.adminEmails)
+    ? tenantDoc.adminEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  return { count: emails.length, emails };
+}
+
 function sanitizeCampusFirebaseInput(raw = {}) {
   return {
     apiKey: String(raw.apiKey || '').trim(),
@@ -289,10 +322,7 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
   const name = String(payload.name || '').trim();
   const shortName = String(payload.shortName || '').trim();
   const slug = normalizeSlug(payload.slug || shortName);
-  const domainsList = String(payload.emailDomains || payload.domain || '')
-    .split(',')
-    .map((d) => d.trim().toLowerCase().replace(/^@+/, ''))
-    .filter(Boolean);
+  const domainsList = sanitizeEmailDomains(payload.emailDomains || payload.domain || '');
 
   const primaryColor = /^#[0-9A-Fa-f]{6}$/.test(String(payload.primaryColor || '').trim())
     ? String(payload.primaryColor).trim()
@@ -335,7 +365,16 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
   // Provision admin user & campus profile inside the NEW institute's dedicated Firebase
   await withIsolatedCampusFirebase(campusFirebaseConfig, async ({ auth: campusAuth, db: campusDb }) => {
     if (!linkExistingAdmin) {
-      await createUserWithEmailAndPassword(campusAuth, adminEmail, adminPassword);
+      try {
+        await createUserWithEmailAndPassword(campusAuth, adminEmail, adminPassword);
+      } catch (authErr) {
+        if (authErr?.code === 'auth/email-already-in-use') {
+          throw new Error(
+            `Admin email "${adminEmail}" already exists in that Firebase Auth project. Check "Link existing Auth user" instead.`
+          );
+        }
+        throw authErr;
+      }
     }
 
     await setDoc(
@@ -362,9 +401,22 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
       doc(campusDb, 'settings', 'campusProfile'),
       {
         id: slug,
+        slug,
         name,
         shortName,
         emailDomains: domainsList,
+        branding: {
+          name,
+          shortName,
+          logoUrl: String(payload.logoUrl || '').trim(),
+          colors: {
+            primary: primaryColor,
+            secondary: '#ffffff',
+            background: '#f8fafc',
+            text: '#0f172a'
+          }
+        },
+        brandingUpdatedAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       },
       { merge: true }
@@ -686,14 +738,9 @@ export async function updateTenantConfig(slug, updates) {
   const cleanName = String(updates.name || '').trim();
   const cleanShortName = String(updates.shortName || '').trim();
   const primaryColor = /^#[0-9A-Fa-f]{6}$/.test(String(updates.primaryColor || '').trim())
-    ? String(updates.primaryColor).trim()
+    ? String(updates.primaryColor).trim().toLowerCase()
     : '#2563eb';
-  const emailDomains = Array.isArray(updates.emailDomains)
-    ? updates.emailDomains
-    : String(updates.emailDomains || '')
-        .split(',')
-        .map((d) => d.trim().toLowerCase().replace(/^@+/, ''))
-        .filter(Boolean);
+  const emailDomains = sanitizeEmailDomains(updates.emailDomains);
 
   const nextFb = updates.firebaseConfig ? sanitizeCampusFirebaseInput(updates.firebaseConfig) : null;
   if (
@@ -722,6 +769,7 @@ export async function updateTenantConfig(slug, updates) {
         text: '#0f172a'
       }
     },
+    brandingUpdatedAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
 }
@@ -768,6 +816,7 @@ export async function saveTenantSettings(tenantSlug, payload) {
       shortName: branding.shortName,
       branding,
       settings,
+      brandingUpdatedAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     },
     { merge: true }
@@ -781,6 +830,7 @@ export async function saveTenantSettings(tenantSlug, payload) {
       ...(branding.shortName ? { shortName: branding.shortName } : {}),
       branding,
       settings,
+      brandingUpdatedAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     }).catch(() => {});
   }

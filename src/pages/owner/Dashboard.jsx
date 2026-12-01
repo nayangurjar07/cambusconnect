@@ -16,7 +16,8 @@ import { ownerFirebaseConfig, isOwnerFirebaseConfigured } from '../../config/fir
 import {
   buildSubdomainUrls,
   ensureExistingPrimaryTenantSynced,
-  fetchPlatformMetrics
+  fetchPlatformMetrics,
+  getTenantAdminSummary
 } from '../../services/tenants';
 
 export function OwnerDashboard() {
@@ -188,7 +189,7 @@ export function OwnerDashboard() {
                       </td>
                       <td className="px-4 py-3 font-mono text-slate-600">{urls.displayHost}</td>
                       <td className="px-4 py-3 font-semibold">
-                        {Array.isArray(item.adminEmails) ? item.adminEmails.length : 0}
+                        {getTenantAdminSummary(item).count}
                       </td>
                       <td className="px-4 py-3">
                         <Badge variant={isActive ? 'success' : 'danger'}>

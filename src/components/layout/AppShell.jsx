@@ -9,6 +9,7 @@ import { Button } from '../ui/Button';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
 import { getHomePathForRole } from '../../config/navigation';
+import { PRIMARY_TENANT_SLUG, isDedicatedCampusFirebaseActive } from '../../config/firebase';
 
 export function AppShell({ allowedRole }) {
   const {
@@ -22,7 +23,7 @@ export function AppShell({ allowedRole }) {
     ownerRole,
     ownerLoading
   } = useAuth();
-  const { tenantKey, tenantStatus, tenantNotFound, isSubdomainLocked, changeTenant } = useTenant();
+  const { tenantKey, tenantStatus, tenantNotFound, isSubdomainLocked, changeTenant, campusFirebaseVersion } = useTenant();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const location = useLocation();
 
@@ -62,7 +63,11 @@ export function AppShell({ allowedRole }) {
   }
 
   // Subdomain Isolation Guard: Prevent a campus user from accessing another subdomain's workspace
-  if (isSubdomainLocked && !isOwner && tenantKey !== 'default' && tenantId && tenantId !== tenantKey) {
+  const matchesPrimaryAlias =
+    !isDedicatedCampusFirebaseActive() &&
+    ['default', PRIMARY_TENANT_SLUG].includes(tenantId) &&
+    ['default', PRIMARY_TENANT_SLUG].includes(tenantKey);
+  if (!isOwnerPortal && isSubdomainLocked && !isOwner && tenantKey !== 'default' && tenantId && tenantId !== tenantKey && !matchesPrimaryAlias) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white border border-rose-200 rounded-2xl p-6 text-center shadow-sm space-y-4">
@@ -126,7 +131,7 @@ export function AppShell({ allowedRole }) {
         <Topbar onOpenSidebar={() => setSidebarOpen(true)} />
 
         <main className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-5 pb-20 lg:pb-6">
-          <Outlet />
+          <Outlet key={`${tenantKey}-${campusFirebaseVersion}`} />
         </main>
 
         <MobileNav />

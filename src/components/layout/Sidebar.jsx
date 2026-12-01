@@ -5,10 +5,11 @@ import { Bus, LogOut, X } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
 import { getNavGroupsForRole } from '../../config/navigation';
+import { PRIMARY_TENANT_SLUG } from '../../config/firebase';
 
 export function Sidebar({ isOpen, onClose }) {
   const { role, profile, logout, ownerRole, ownerProfile, ownerLogout } = useAuth();
-  const { branding } = useTenant();
+  const { branding, tenantKey } = useTenant();
   const location = useLocation();
   const [pendingPath, setPendingPath] = useState(null);
 
@@ -26,13 +27,18 @@ export function Sidebar({ isOpen, onClose }) {
       window.location.replace('/owner/login');
       return;
     }
+    const returnSlug = tenantKey;
     if (typeof window !== 'undefined' && window.CambusCache && typeof window.CambusCache.clearAll === 'function') {
       window.CambusCache.clearAll();
     }
     await logout();
     localStorage.clear();
     sessionStorage.clear();
-    window.location.replace('/login');
+    const loginDest =
+      returnSlug && returnSlug !== 'default' && returnSlug !== PRIMARY_TENANT_SLUG
+        ? `/login?tenant=${encodeURIComponent(returnSlug)}`
+        : '/login';
+    window.location.replace(loginDest);
   };
 
   const handleNavClick = (path) => {

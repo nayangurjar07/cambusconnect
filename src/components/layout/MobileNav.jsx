@@ -3,10 +3,13 @@ import React, { useState, useEffect } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { LayoutGrid, X, LogOut, ChevronRight } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTenant } from '../../contexts/TenantContext';
 import { getBottomTabsForRole, getNavGroupsForRole } from '../../config/navigation';
+import { PRIMARY_TENANT_SLUG } from '../../config/firebase';
 
 export function MobileNav() {
   const { role: campusRole, profile: campusProfile, logout, ownerRole, ownerProfile, ownerLogout } = useAuth();
+  const { tenantKey } = useTenant();
   const location = useLocation();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -44,13 +47,18 @@ export function MobileNav() {
       window.location.replace('/owner/login');
       return;
     }
+    const returnSlug = tenantKey;
     if (typeof window !== 'undefined' && window.CambusCache && typeof window.CambusCache.clearAll === 'function') {
       window.CambusCache.clearAll();
     }
     await logout();
     localStorage.clear();
     sessionStorage.clear();
-    window.location.replace('/login');
+    const loginDest =
+      returnSlug && returnSlug !== 'default' && returnSlug !== PRIMARY_TENANT_SLUG
+        ? `/login?tenant=${encodeURIComponent(returnSlug)}`
+        : '/login';
+    window.location.replace(loginDest);
   };
 
   return (

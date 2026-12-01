@@ -7,6 +7,7 @@ import { Button } from '../../components/ui/Button';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { ownerFirebaseConfig, isOwnerFirebaseConfigured } from '../../config/firebase';
 import { useTenant } from '../../contexts/TenantContext';
+import { getTenantAdminSummary } from '../../services/tenants';
 
 export function OwnerSettings() {
   const { allTenantsList } = useTenant();
@@ -81,32 +82,39 @@ export function OwnerSettings() {
               Provisioned Institutes &amp; Admin Credentials
             </h3>
           </div>
-          <Link to="/owner/dashboard">
+          <Link to="/owner/tenants">
             <Button variant="outline" size="sm" icon={Building2}>
-              Manage in Dashboard
+              Manage in Institutes &amp; Keys
             </Button>
           </Link>
         </div>
 
         {allTenantsList.length === 0 ? (
           <p className="text-xs text-slate-500 py-4 text-center">
-            No institutes registered in the Owner Firebase yet. Add an institute from the Platform Overview dashboard.
+            No institutes registered in the Owner Firebase yet. Add an institute from Institutes &amp; Keys.
           </p>
         ) : (
           <div className="divide-y divide-slate-100">
-            {allTenantsList.map((t) => (
+            {allTenantsList.map((t) => {
+              const adminSummary = getTenantAdminSummary(t);
+              const swatch = t.branding?.colors?.primary || '#2563eb';
+              return (
               <div key={t.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
-                  <div className="font-bold text-slate-900">{t.branding?.name || t.name || t.id}</div>
-                  <div className="text-slate-500 font-mono">
-                    Firebase: {t.firebaseConfig?.projectId || 'Not linked'} · Admins: {Array.isArray(t.adminEmails) ? t.adminEmails.join(', ') || 'None' : 'None'}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-3 h-3 rounded-full shrink-0 border border-slate-200" style={{ backgroundColor: swatch }} />
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900">{t.branding?.name || t.name || t.id}</div>
+                    <div className="text-slate-500 font-mono truncate">
+                      Firebase: {t.firebaseConfig?.projectId || 'Not linked'} · Admins: {adminSummary.emails.join(', ') || 'None'}
+                    </div>
                   </div>
                 </div>
                 <Badge variant={(t.status || 'active') === 'active' ? 'success' : 'danger'}>
                   {t.status || 'active'}
                 </Badge>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
