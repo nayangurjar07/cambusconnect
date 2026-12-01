@@ -14,10 +14,13 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  query,
+  where,
   onSnapshot,
   serverTimestamp,
   arrayUnion,
-  createSecondaryAuthUser,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
   sanitizeTenantSlug
 } from '../config/firebase';
 
@@ -234,12 +237,12 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
     throw new Error(`Subdomain "${slug}" is already registered.`);
   }
 
-  if (!linkExistingAdmin) {
-    await createSecondaryAuthUser(adminEmail, adminPassword, campusFirebaseConfig);
-  }
-
   // Provision admin user & campus profile inside the NEW institute's dedicated Firebase
-  await withIsolatedCampusFirebase(campusFirebaseConfig, async ({ db: campusDb }) => {
+  await withIsolatedCampusFirebase(campusFirebaseConfig, async ({ auth: campusAuth, db: campusDb }) => {
+    if (!linkExistingAdmin) {
+      await createUserWithEmailAndPassword(campusAuth, adminEmail, adminPassword);
+    }
+
     await setDoc(
       doc(campusDb, 'users', adminEmail),
       {
@@ -254,7 +257,11 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
         updatedAt: serverTimestamp()
       },
       { merge: true }
-    );
+    ).catch((err) => {
+      if (!linkExistingAdmin) {
+        console.warn('[Tenants] Campus user doc bootstrap notice:', err?.message);
+      }
+    });
 
     await setDoc(
       doc(campusDb, 'settings', 'campusProfile'),
@@ -266,7 +273,7 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
         updatedAt: serverTimestamp()
       },
       { merge: true }
-    );
+    ).catch(() => {});
   });
 
   const parsedLat = Number(payload.campusLat);
@@ -571,26 +578,27 @@ export async function establishTenantAdmin(tenantSlug, adminData, ownerEmail) {
   }
 
   if (!linkExisting) {
-    await createSecondaryAuthUser(email, password, tenantFbConfig);
+    await withIsolatedCampusFirebase(tenantFbConfig, async ({ auth: campusAuth, db: campusDb }) => {
+      await createUserWithEmailAndPassword(campusAuth, email, password);
+      await setDoc(
+        doc(campusDb, 'users', email),
+        {
+          name,
+          email,
+          role: 'admin',
+          status: 'Active',
+          tenantId: cleanSlug,
+          tenantAccess: [cleanSlug],
+          createdBy: String(ownerEmail || '').toLowerCase(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      ).catch((err) => {
+        console.warn('[Tenants] Campus user doc notice:', err?.message);
+      });
+    });
   }
-
-  await withIsolatedCampusFirebase(tenantFbConfig, async ({ db: campusDb }) => {
-    await setDoc(
-      doc(campusDb, 'users', email),
-      {
-        name,
-        email,
-        role: 'admin',
-        status: 'Active',
-        tenantId: cleanSlug,
-        tenantAccess: [cleanSlug],
-        createdBy: String(ownerEmail || '').toLowerCase(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      },
-      { merge: true }
-    );
-  });
 
   await setDoc(
     doc(controlDb, 'tenants', cleanSlug, 'admins', email),
@@ -613,6 +621,73 @@ export async function establishTenantAdmin(tenantSlug, adminData, ownerEmail) {
   }).catch(() => {});
 
   return { email, name, tenantId: cleanSlug };
+}
+
+/**
+ * Authenticates once against a campus's Firebase using an existing Campus Admin
+ * credential, fetches all `role === 'admin'` users from that campus's Firestore,
+ * and imports them into the Owner Control-Plane `/tenants/{slug}` registry.
+ */
+export async function syncExistingCampusAdmins(tenantSlug, campusAdminEmail, campusAdminPassword, ownerEmail = '') {
+  const controlDb = requireOwnerDb();
+  const cleanSlug = sanitizeTenantSlug(tenantSlug) || 'default';
+  const email = String(campusAdminEmail || '').trim().toLowerCase();
+  const password = String(campusAdminPassword || '');
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password) {
+    throw new Error('Enter an existing Campus Admin email and password for this institute.');
+  }
+
+  const tenantSnap = await getDoc(doc(controlDb, 'tenants', cleanSlug));
+  const tenantFbConfig = tenantSnap.exists() ? tenantSnap.data()?.firebaseConfig : null;
+  if (!isValidCampusFirebaseConfig(tenantFbConfig)) {
+    throw new Error('This institute does not have a Firebase configuration attached.');
+  }
+
+  const importedAdmins = await withIsolatedCampusFirebase(tenantFbConfig, async ({ auth: campusAuth, db: campusDb }) => {
+    await signInWithEmailAndPassword(campusAuth, email, password);
+    const snap = await getDocs(query(collection(campusDb, 'users'), where('role', '==', 'admin')));
+    const list = [];
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      const admEmail = String(data.email || d.id || '').trim().toLowerCase();
+      if (!admEmail) return;
+      list.push({
+        name: data.name || admEmail.split('@')[0],
+        email: admEmail,
+        role: 'admin',
+        status: data.status || 'Active'
+      });
+    });
+    return list;
+  });
+
+  if (importedAdmins.length === 0) {
+    throw new Error('No admin records found in that campus Firebase /users collection.');
+  }
+
+  for (const adm of importedAdmins) {
+    await setDoc(
+      doc(controlDb, 'tenants', cleanSlug, 'admins', adm.email),
+      {
+        name: adm.name,
+        email: adm.email,
+        role: adm.role,
+        status: adm.status,
+        tenantId: cleanSlug,
+        syncedBy: String(ownerEmail || '').toLowerCase(),
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+  }
+
+  await updateDoc(doc(controlDb, 'tenants', cleanSlug), {
+    adminEmails: arrayUnion(...importedAdmins.map((a) => a.email)),
+    updatedAt: serverTimestamp()
+  });
+
+  return importedAdmins;
 }
 
 export async function setTenantAdminActive(email, active, tenantSlug = null) {

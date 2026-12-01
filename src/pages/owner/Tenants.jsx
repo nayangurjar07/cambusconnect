@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   Building2, Plus, ShieldCheck, Globe, Copy, Check, Search,
   UserPlus, UserX, UserCheck, Settings2, PauseCircle, PlayCircle,
-  KeyRound, ExternalLink, Database
+  KeyRound, ExternalLink, Database, RefreshCw
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
@@ -25,6 +25,7 @@ import {
   updateTenantStatus,
   subscribeToTenantAdmins,
   establishTenantAdmin,
+  syncExistingCampusAdmins,
   setTenantAdminActive
 } from '../../services/tenants';
 import { generateSecurePassword } from '../../services/students';
@@ -101,6 +102,9 @@ export function OwnerTenants() {
     linkExisting: false
   });
   const [addingAdmin, setAddingAdmin] = useState(false);
+  const [syncAdminEmail, setSyncAdminEmail] = useState('');
+  const [syncAdminPassword, setSyncAdminPassword] = useState('');
+  const [syncingAdmins, setSyncingAdmins] = useState(false);
 
   // Confirm status actions
   const [confirmState, setConfirmState] = useState(null);
@@ -267,6 +271,27 @@ export function OwnerTenants() {
       showError(err.message || 'Failed establishing campus admin.');
     } finally {
       setAddingAdmin(false);
+    }
+  };
+
+  const handleSyncAdmins = async (e) => {
+    e.preventDefault();
+    if (!adminModalTenant) return;
+    setSyncingAdmins(true);
+    try {
+      const synced = await syncExistingCampusAdmins(
+        adminModalTenant.id,
+        syncAdminEmail,
+        syncAdminPassword,
+        user?.email
+      );
+      showSuccess(`Synced ${synced.length} existing admin account(s) from ${adminModalTenant.shortName || adminModalTenant.id}.`);
+      setSyncAdminEmail('');
+      setSyncAdminPassword('');
+    } catch (err) {
+      showError(err.message || 'Failed syncing existing campus admins.');
+    } finally {
+      setSyncingAdmins(false);
     }
   };
 
@@ -967,6 +992,40 @@ export function OwnerTenants() {
               </div>
             )}
           </div>
+
+          <form onSubmit={handleSyncAdmins} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                Import Existing Admins from Campus Firebase
+              </h4>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Sign in once with any existing Campus Admin account for this institute to import all existing admins dynamically.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <Input
+                label="Existing Admin Email"
+                type="email"
+                placeholder="admin@campus.edu"
+                value={syncAdminEmail}
+                onChange={(e) => setSyncAdminEmail(e.target.value)}
+                required
+              />
+              <Input
+                label="Password"
+                type="password"
+                placeholder="Enter campus admin password"
+                value={syncAdminPassword}
+                onChange={(e) => setSyncAdminPassword(e.target.value)}
+                required
+              />
+            </div>
+            <div className="flex justify-end">
+              <Button type="submit" variant="outline" size="sm" icon={RefreshCw} isLoading={syncingAdmins}>
+                Sync Admins from Campus
+              </Button>
+            </div>
+          </form>
 
           <form onSubmit={handleAddCampusAdmin} className="pt-4 border-t border-slate-200 space-y-3">
             <div className="flex items-center justify-between">
