@@ -19,6 +19,7 @@ import { useToast } from '../../contexts/ToastContext';
 import {
   buildSubdomainUrls,
   normalizeSlug,
+  ensureExistingPrimaryTenantSynced,
   provisionTenantWithAdmin,
   updateTenantConfig,
   updateTenantStatus,
@@ -122,6 +123,12 @@ export function OwnerDashboard() {
       setMetricsLoading(false);
     }
   }, [allTenantsList]);
+
+  useEffect(() => {
+    ensureExistingPrimaryTenantSynced(user?.email).catch((err) => {
+      console.warn('[OwnerDashboard] Existing tenant sync notice:', err?.message);
+    });
+  }, [user?.email]);
 
   useEffect(() => {
     loadMetrics();

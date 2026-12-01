@@ -2,9 +2,11 @@
 import {
   db,
   ownerDb,
+  defaultCampusFirebaseConfig,
   isOwnerFirebaseConfigured,
   isValidCampusFirebaseConfig,
   isSameAsExistingCampusFirebase,
+  isDedicatedCampusFirebaseActive,
   withIsolatedCampusFirebase,
   collection,
   doc,
@@ -12,11 +14,8 @@ import {
   getDocs,
   setDoc,
   updateDoc,
-  query,
-  where,
   onSnapshot,
   serverTimestamp,
-  getCountFromServer,
   arrayUnion,
   createSecondaryAuthUser,
   sanitizeTenantSlug
@@ -338,14 +337,99 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
   return { tenant: tenantRecord, adminEmail };
 }
 
+/**
+ * Ensures the primary configured campus Firebase (from environment config) is registered
+ * inside the Owner Control-Plane `/tenants` directory so existing tenants appear dynamically.
+ * Never writes into the existing campus Firebase itself.
+ */
+export async function ensureExistingPrimaryTenantSynced(ownerEmail = '') {
+  if (!isOwnerFirebaseConfigured || !ownerDb) return false;
+  if (!isValidCampusFirebaseConfig(defaultCampusFirebaseConfig)) return false;
+
+  const snap = await getDocs(collection(ownerDb, 'tenants'));
+  const existingProjects = new Set(
+    snap.docs.map((d) => String(d.data()?.firebaseConfig?.projectId || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const primaryPid = String(defaultCampusFirebaseConfig.projectId || '').trim().toLowerCase();
+  if (primaryPid && existingProjects.has(primaryPid)) {
+    return false;
+  }
+
+  const envSlug = sanitizeTenantSlug(import.meta.env.VITE_DEFAULT_TENANT_ID) || 'default';
+  const existingById = snap.docs.some((d) => d.id === envSlug);
+  if (existingById) return false;
+
+  const envDomain = String(import.meta.env.VITE_DEFAULT_TENANT_DOMAIN || '').trim().toLowerCase();
+  const inferredShort = envDomain
+    ? envDomain.split('.')[0].slice(0, 12).toUpperCase()
+    : defaultCampusFirebaseConfig.projectId.split('-')[0].toUpperCase();
+  const displayName = String(import.meta.env.VITE_DEFAULT_TENANT_NAME || '').trim() ||
+    (envDomain ? `${inferredShort} (${envDomain})` : defaultCampusFirebaseConfig.projectId);
+
+  let branding = {
+    name: displayName,
+    shortName: inferredShort || 'CAMPUS',
+    logoUrl: '',
+    colors: { ...DEFAULT_SAAS_BRANDING.colors }
+  };
+  let status = 'active';
+  let emailDomains = envDomain ? [envDomain] : [];
+
+  try {
+    const profileSnap = await getDoc(doc(db, 'settings', 'campusProfile'));
+    if (profileSnap.exists()) {
+      const p = profileSnap.data();
+      if (p.branding?.name || p.name) branding.name = p.branding?.name || p.name;
+      if (p.branding?.shortName || p.shortName) branding.shortName = p.branding?.shortName || p.shortName;
+      if (p.branding?.colors?.primary) branding.colors.primary = p.branding.colors.primary;
+      if (Array.isArray(p.emailDomains) && p.emailDomains.length > 0) emailDomains = p.emailDomains;
+    }
+  } catch {
+    // Primary campus rules require campus auth; env-sourced defaults remain clean
+  }
+
+  await setDoc(
+    doc(ownerDb, 'tenants', envSlug),
+    {
+      id: envSlug,
+      slug: envSlug,
+      subdomain: envSlug,
+      name: branding.name,
+      shortName: branding.shortName,
+      emailDomains,
+      customDomain: '',
+      status,
+      isPrimaryDefault: true,
+      firebaseConfig: defaultCampusFirebaseConfig,
+      branding,
+      settings: {
+        telemetryIntervalSec: 5,
+        passLockoutMinutes: 240,
+        autoVerifyBoardings: true
+      },
+      adminEmails: [],
+      createdBy: String(ownerEmail || '').toLowerCase(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    },
+    { merge: true }
+  );
+
+  return true;
+}
+
 export async function updateTenantConfig(slug, updates) {
   const controlDb = requireOwnerDb();
   const cleanSlug = sanitizeTenantSlug(slug);
-  if (!cleanSlug || cleanSlug === 'default') {
+  if (!cleanSlug) {
     throw new Error('Invalid campus tenant key.');
   }
 
   const ref = doc(controlDb, 'tenants', cleanSlug);
+  const existingSnap = await getDoc(ref);
+  const existingData = existingSnap.exists() ? existingSnap.data() : {};
+  const isPrimaryExisting = cleanSlug === 'default' || Boolean(existingData.isPrimaryDefault);
+
   const cleanName = String(updates.name || '').trim();
   const cleanShortName = String(updates.shortName || '').trim();
   const primaryColor = /^#[0-9A-Fa-f]{6}$/.test(String(updates.primaryColor || '').trim())
@@ -359,8 +443,13 @@ export async function updateTenantConfig(slug, updates) {
         .filter(Boolean);
 
   const nextFb = updates.firebaseConfig ? sanitizeCampusFirebaseInput(updates.firebaseConfig) : null;
-  if (nextFb && isValidCampusFirebaseConfig(nextFb) && isSameAsExistingCampusFirebase(nextFb)) {
-    throw new Error('Cannot reuse the existing IIST or Owner Firebase project for a campus.');
+  if (
+    nextFb &&
+    isValidCampusFirebaseConfig(nextFb) &&
+    !isPrimaryExisting &&
+    isSameAsExistingCampusFirebase(nextFb)
+  ) {
+    throw new Error('Cannot reuse the primary default or Owner Firebase project for a separate institute.');
   }
 
   await updateDoc(ref, {
@@ -387,7 +476,7 @@ export async function updateTenantConfig(slug, updates) {
 export async function updateTenantStatus(slug, status) {
   const controlDb = requireOwnerDb();
   const cleanSlug = sanitizeTenantSlug(slug);
-  if (!cleanSlug || cleanSlug === 'default') return;
+  if (!cleanSlug) return;
   const nextStatus = status === 'suspended' ? 'suspended' : 'active';
   await updateDoc(doc(controlDb, 'tenants', cleanSlug), {
     status: nextStatus,
@@ -416,12 +505,17 @@ export async function saveTenantSettings(tenantSlug, payload) {
     autoVerifyBoardings: Boolean(payload.autoVerifyBoardings)
   };
 
-  if (cleanSlug === 'default') {
+  if (cleanSlug === 'default' || isDedicatedCampusFirebaseActive()) {
+    await setDoc(
+      doc(db, 'settings', 'campusProfile'),
+      { id: cleanSlug, name: branding.name, shortName: branding.shortName, branding, settings, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
     await setDoc(
       doc(db, 'tenants', 'default'),
       { id: 'default', slug: 'default', status: 'active', branding, settings, updatedAt: serverTimestamp() },
       { merge: true }
-    );
+    ).catch(() => {});
   } else {
     await updateDoc(doc(db, 'tenants', cleanSlug), {
       name: branding.name,
@@ -526,7 +620,7 @@ export async function setTenantAdminActive(email, active, tenantSlug = null) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!cleanEmail) return;
 
-  if (tenantSlug && tenantSlug !== 'default') {
+  if (tenantSlug) {
     const cleanSlug = sanitizeTenantSlug(tenantSlug);
     await updateDoc(doc(controlDb, 'tenants', cleanSlug, 'admins', cleanEmail), {
       role: active ? 'admin' : 'revoked',

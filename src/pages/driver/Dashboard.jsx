@@ -17,6 +17,7 @@ import {
   Bell
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTenant } from '../../contexts/TenantContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
   subscribeToBuses,
@@ -32,6 +33,7 @@ import { Button } from '../../components/ui/Button';
 
 export function DriverDashboard() {
   const { user, profile, currentUser } = useAuth();
+  const { tenant } = useTenant();
   const { showSuccess, showError } = useToast();
   const navigate = useNavigate();
 
@@ -162,8 +164,8 @@ export function DriverDashboard() {
     setGpsError('');
 
     if (simulationMode) {
-      const baseLat = currentBus?.location?.lat || 22.7196;
-      const baseLng = currentBus?.location?.lng || 75.8577;
+      const baseLat = currentBus?.location?.lat || tenant?.campusCenter?.lat || 22.7196;
+      const baseLng = currentBus?.location?.lng || tenant?.campusCenter?.lng || 75.8577;
       latestCoordsRef.current = { lat: baseLat, lng: baseLng, speed: 32, accuracy: 5 };
       setCoords(latestCoordsRef.current);
       setIsBroadcasting(true);

@@ -985,7 +985,7 @@ export function AdminScanPass() {
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    placeholder="e.g. 0827CS211001 or student@institution.edu"
+                    placeholder="Enter Enrollment ID or Email"
                     value={manualInput}
                     onChange={(e) => setManualInput(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && executeVerify(manualInput)}

@@ -67,6 +67,17 @@ export const isOwnerFirebaseConfigured = Boolean(
   ownerFirebaseConfig.projectId !== firebaseConfig.projectId
 );
 
+export const defaultCampusFirebaseConfig = {
+  apiKey: (firebaseConfig.apiKey || '').trim(),
+  authDomain: (firebaseConfig.authDomain || '').trim(),
+  projectId: (firebaseConfig.projectId || '').trim(),
+  storageBucket: (firebaseConfig.storageBucket || '').trim(),
+  messagingSenderId: (firebaseConfig.messagingSenderId || '').trim(),
+  appId: (firebaseConfig.appId || '').trim(),
+  measurementId: (firebaseConfig.measurementId || '').trim(),
+  databaseURL: (firebaseConfig.databaseURL || '').trim(),
+};
+
 export let app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
 export let auth = getAuth(app);
 export let db = getFirestore(app);

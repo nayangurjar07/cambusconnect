@@ -24,7 +24,7 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { login, loginGoogle, isAuthenticated, role, loading } = useAuth();
-  const { tenant, tenantKey, tenantLoading, tenantNotFound, tenantStatus, isSubdomainLocked, changeTenant } = useTenant();
+  const { tenant, tenantKey, tenantLoading, tenantNotFound, tenantStatus, isSubdomainLocked } = useTenant();
   const { showError, showSuccess } = useToast();
 
   const [selectedRole, setSelectedRole] = useState('student');
@@ -33,23 +33,6 @@ export function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-  const [showCampusPicker, setShowCampusPicker] = useState(false);
-  const [campusCodeInput, setCampusCodeInput] = useState('');
-
-  const handleSwitchCampusCode = async (e) => {
-    e.preventDefault();
-    const clean = campusCodeInput.trim().toLowerCase();
-    if (!clean) return;
-    try {
-      await changeTenant(clean);
-      setShowCampusPicker(false);
-      setCampusCodeInput('');
-      setErrorMessage('');
-      navigate(clean === 'default' ? '/login' : `/login?tenant=${encodeURIComponent(clean)}`, { replace: true });
-    } catch (err) {
-      setErrorMessage(err.message || 'Invalid campus code.');
-    }
-  };
 
   const getDestination = (resProfile, chosenRole) => {
     const r = (resProfile?.role || chosenRole || '').toLowerCase();
@@ -225,7 +208,11 @@ export function LoginPage() {
                   <input
                     type="text"
                     required
-                    placeholder={selectedRole === 'student' ? 'e.g. 0827CS211001 or student email' : 'staff@institution.edu'}
+                    placeholder={
+                      selectedRole === 'student'
+                        ? (tenant?.emailDomains?.[0] ? `ID or name@${tenant.emailDomains[0]}` : 'Enter Student ID or email')
+                        : (tenant?.emailDomains?.[0] ? `staff@${tenant.emailDomains[0]}` : 'Enter institutional email')
+                    }
                     value={email}
                     onChange={(e) => { setEmail(e.target.value); setErrorMessage(''); }}
                     className="w-full bg-slate-50/50 border border-slate-200 rounded-xl pl-10 pr-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 focus:bg-white transition-all font-medium"
@@ -296,44 +283,6 @@ export function LoginPage() {
                 </button>
               </div>
             </form>
-
-            <div className="pt-3 mt-4 border-t border-slate-100">
-              {!showCampusPicker ? (
-                <div className="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>Need a different institute?</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowCampusPicker(true)}
-                    className="font-semibold text-blue-600 hover:underline cursor-pointer"
-                  >
-                    Enter Campus Code
-                  </button>
-                </div>
-              ) : (
-                <form onSubmit={handleSwitchCampusCode} className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={campusCodeInput}
-                    onChange={(e) => setCampusCodeInput(e.target.value)}
-                    placeholder="Campus code (e.g. pimr or default)"
-                    className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
-                  >
-                    Switch
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowCampusPicker(false)}
-                    className="px-2 py-1.5 text-xs text-slate-500 hover:text-slate-700 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                </form>
-              )}
-            </div>
           </div>
         </div>
       </div>
