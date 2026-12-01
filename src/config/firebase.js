@@ -218,17 +218,30 @@ export function getActiveTenantKey() {
   return currentActiveTenantKey || 'default';
 }
 
+export function isDedicatedCampusFirebaseActive() {
+  return isDedicatedCampusFirebase;
+}
+
+export function getCampusFirebaseVersion() {
+  return campusFirebaseVersion;
+}
+
+export function subscribeCampusFirebaseChange(listener) {
+  campusSwitchListeners.add(listener);
+  return () => campusSwitchListeners.delete(listener);
+}
+
 /**
  * Returns a tenant-scoped Firestore CollectionReference.
- * - Legacy root 'default' partition uses top-level collections (`buses`, `students`, etc.)
- * - Provisioned campus subdomains use `/tenants/{tenantKey}/{colName}`
+ * - Dedicated campus Firebase projects and legacy root 'default' store data in root collections (`buses`, `students`, etc.)
+ * - Shared-database sub-tenants (if any) fall back to `/tenants/{tenantKey}/{colName}`
  */
 export function tenantCollection(colName, explicitTenantKey = null) {
   const key = sanitizeTenantSlug(explicitTenantKey ?? currentActiveTenantKey) || 'default';
-  if (key !== 'default') {
-    return collection(db, 'tenants', key, colName);
+  if (key === 'default' || (isDedicatedCampusFirebase && (!explicitTenantKey || key === currentActiveTenantKey))) {
+    return collection(db, colName);
   }
-  return collection(db, colName);
+  return collection(db, 'tenants', key, colName);
 }
 
 /**
@@ -236,31 +249,58 @@ export function tenantCollection(colName, explicitTenantKey = null) {
  */
 export function tenantDoc(colName, docId, explicitTenantKey = null) {
   const key = sanitizeTenantSlug(explicitTenantKey ?? currentActiveTenantKey) || 'default';
-  if (key !== 'default') {
-    return doc(db, 'tenants', key, colName, docId);
+  if (key === 'default' || (isDedicatedCampusFirebase && (!explicitTenantKey || key === currentActiveTenantKey))) {
+    return doc(db, colName, docId);
   }
-  return doc(db, colName, docId);
+  return doc(db, 'tenants', key, colName, docId);
 }
 
+let activeCampusFirebaseConfig = firebaseConfig;
+let isDedicatedCampusFirebase = false;
+let campusFirebaseVersion = 0;
+const campusSwitchListeners = new Set();
+
 export function getActiveTenant() {
-  return { id: currentActiveTenantKey, firebaseConfig };
+  return {
+    id: currentActiveTenantKey,
+    firebaseConfig: activeCampusFirebaseConfig,
+    isDedicated: isDedicatedCampusFirebase
+  };
 }
 
 export async function switchTenant(tenantKey, customFirebaseConfig = null) {
   const clean = setActiveTenantKey(tenantKey);
+  let changed = false;
+
   if (clean && clean !== 'default' && isValidCampusFirebaseConfig(customFirebaseConfig)) {
     const appName = `Campus_${clean}`;
+    const nextProjectId = String(customFirebaseConfig.projectId || '').trim();
+    const prevProjectId = String(activeCampusFirebaseConfig?.projectId || '').trim();
     const campusApp =
       getApps().find((a) => a.name === appName) ||
       initializeApp(customFirebaseConfig, appName);
     app = campusApp;
     auth = getAuth(campusApp);
     db = getFirestore(campusApp);
+    activeCampusFirebaseConfig = customFirebaseConfig;
+    isDedicatedCampusFirebase = true;
+    changed = nextProjectId !== prevProjectId;
   } else if (clean === 'default') {
+    const prevDedicated = isDedicatedCampusFirebase;
     const defaultApp = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
     app = defaultApp;
     auth = getAuth(defaultApp);
     db = getFirestore(defaultApp);
+    activeCampusFirebaseConfig = firebaseConfig;
+    isDedicatedCampusFirebase = false;
+    changed = prevDedicated;
+  }
+
+  if (changed) {
+    campusFirebaseVersion += 1;
+    campusSwitchListeners.forEach((cb) => {
+      try { cb(campusFirebaseVersion, clean); } catch { /* ignore */ }
+    });
   }
   return clean;
 }

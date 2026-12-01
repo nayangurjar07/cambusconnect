@@ -1,19 +1,28 @@
 // src/services/googleMaps.js
-// Modular client service communicating exclusively with backend /api/maps-config
-import { auth } from '../config/firebase';
+// Modular client service communicating with authenticated backend /api/maps-config
+import { auth, getActiveTenantKey } from '../config/firebase';
 
 let cachedKey = null;
 let loadPromise = null;
 
 /**
- * Fetches the Google Maps API key strictly from backend (/api/maps-config)
- * Never stores API keys in browser localStorage.
+ * Fetches the Google Maps JS key for authenticated map views only.
+ * Never exposed in Owner or Admin settings panels.
  */
 export async function fetchBackendMapsKey() {
   if (cachedKey) return cachedKey;
 
   try {
-    const res = await fetch('/api/maps-config', { cache: 'no-store' });
+    const currentUser = auth?.currentUser;
+    if (!currentUser) return null;
+    const idToken = await currentUser.getIdToken();
+    const tenantKey = getActiveTenantKey();
+    const res = await fetch(`/api/maps-config?tenant=${encodeURIComponent(tenantKey)}`, {
+      cache: 'no-store',
+      headers: {
+        'Authorization': `Bearer ${idToken}`
+      }
+    });
     if (res.ok) {
       const data = await res.json();
       if (data.apiKey) {
@@ -26,37 +35,6 @@ export async function fetchBackendMapsKey() {
   }
 
   return null;
-}
-
-/**
- * Updates or resets the Google Maps API key on the backend.
- * Requires authenticated Platform Owner Bearer token.
- */
-export async function updateBackendMapsKey(newKey) {
-  if (!auth.currentUser) {
-    throw new Error('Authentication required');
-  }
-
-  const idToken = await auth.currentUser.getIdToken();
-  const res = await fetch('/api/maps-config', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${idToken}`
-    },
-    body: JSON.stringify({ apiKey: newKey })
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `Server rejected key update (${res.status})`);
-  }
-
-  cachedKey = newKey || null;
-  if (typeof window !== 'undefined') {
-    localStorage.removeItem('custom_maps_key');
-  }
-  return true;
 }
 
 /**

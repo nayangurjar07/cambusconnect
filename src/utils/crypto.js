@@ -19,7 +19,7 @@ export function getSyncedNow() {
 export async function syncServerClockOffset() {
   try {
     const t0 = Date.now();
-    const res = await fetch('/api/maps-config', { method: 'GET', cache: 'no-store' });
+    const res = await fetch('/favicon.svg', { method: 'HEAD', cache: 'no-store' });
     const t1 = Date.now();
     const rtt = t1 - t0;
     if (!res || rtt > 3000) return serverClockOffsetMs;

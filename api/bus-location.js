@@ -123,10 +123,7 @@ export default async function handler(req, res) {
     });
   }
 
-  const { projectId, firebaseApiKey, databaseURL } = getFirebaseServerEnv();
-  if (!projectId || !firebaseApiKey) {
-    return res.status(500).json({ error: 'Server configuration missing Firebase keys' });
-  }
+  const { projectId: defaultProjectId, firebaseApiKey, databaseURL } = getFirebaseServerEnv();
 
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -134,11 +131,17 @@ export default async function handler(req, res) {
   }
   const idToken = authHeader.slice('Bearer '.length).trim();
 
+  const preRequestedTenant = normalizeTenantSlug(req.query?.tenant || req.body?.tenantId) || '';
   let authUser;
   try {
-    authUser = await verifyFirebaseToken(idToken, firebaseApiKey);
+    authUser = await verifyFirebaseToken(idToken, firebaseApiKey, preRequestedTenant);
   } catch {
     return res.status(401).json({ error: 'Authentication failed' });
+  }
+
+  const projectId = authUser.projectId || defaultProjectId;
+  if (!projectId) {
+    return res.status(500).json({ error: 'Server configuration missing Firebase project' });
   }
 
   const rawEmail = authUser.email || authUser.providerUserInfo?.[0]?.email || '';
@@ -458,24 +461,32 @@ export default async function handler(req, res) {
       });
     }
 
+    let hwProvider = 'mapmyindia';
+    let hwEndpointUrl = '';
     let mmiApiKey = (process.env.MAPMYINDIA_API_KEY || '').trim();
     let mmiClientSecret = (process.env.MAPMYINDIA_CLIENT_SECRET || '').trim();
 
-    if ((!mmiApiKey || !mmiClientSecret) && isPlatformOwner) {
-      const settingsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/settings/tracking`;
+    if (['admin', 'owner', 'superadmin'].includes(userProfile.role)) {
+      const settingsPath =
+        projectId === defaultProjectId && effectiveTenant !== 'default'
+          ? `tenants/${encodeURIComponent(effectiveTenant)}/settings/tracking`
+          : 'settings/tracking';
+      const settingsUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/${settingsPath}`;
       const settingsRes = await fetch(settingsUrl, { headers: { 'Authorization': `Bearer ${idToken}` } });
       if (settingsRes.ok) {
         const settingsDoc = await settingsRes.json();
         const settings = parseFirestoreFields(settingsDoc.fields);
+        hwProvider = settings.provider || 'mapmyindia';
+        hwEndpointUrl = settings.endpointUrl || '';
         const encryptionKey = process.env.ENCRYPTION_KEY;
-        if (encryptionKey && settings.apiKeyEncrypted && settings.clientSecretEncrypted) {
+        if (encryptionKey && settings.apiKeyEncrypted) {
           mmiApiKey = decrypt(settings.apiKeyEncrypted, encryptionKey);
-          mmiClientSecret = decrypt(settings.clientSecretEncrypted, encryptionKey);
+          mmiClientSecret = settings.clientSecretEncrypted ? decrypt(settings.clientSecretEncrypted, encryptionKey) : mmiApiKey;
         }
       }
     }
 
-    if (!mmiApiKey || !mmiClientSecret) {
+    if (!mmiApiKey) {
       return res.status(404).json({
         error: 'Live location unavailable',
         isTracking: false,
@@ -483,38 +494,81 @@ export default async function handler(req, res) {
       });
     }
 
-    const authRes = await fetch('https://outpost.mapmyindia.com/api/security/oauth/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'client_credentials',
-        client_id: mmiApiKey,
-        client_secret: mmiClientSecret
-      })
-    });
-    if (!authRes.ok) throw new Error('Hardware telemetry auth error');
-    const { access_token } = await authRes.json();
+    let hwLat = null;
+    let hwLng = null;
+    let hwSpeed = 0;
+    let hwHeading = 0;
 
-    const liveRes = await fetch(
-      `https://apis.mapmyindia.com/intouch/v1/${encodeURIComponent(mmiApiKey)}/getLiveData?deviceId=${encodeURIComponent(trackerId)}`,
-      { headers: { 'Authorization': `Bearer ${access_token}` } }
-    );
-    if (!liveRes.ok) throw new Error('Hardware telemetry fetch error');
-    const liveData = await liveRes.json();
-    const deviceData = liveData?.data?.[0];
-    if (!deviceData) throw new Error('No hardware telemetry');
+    if (hwProvider === 'traccar' && hwEndpointUrl.startsWith('https://')) {
+      const base = hwEndpointUrl.replace(/\/$/, '');
+      const posRes = await fetch(`${base}/api/positions?uniqueId=${encodeURIComponent(trackerId)}`, {
+        headers: { 'Authorization': `Bearer ${mmiApiKey}` }
+      });
+      if (!posRes.ok) throw new Error('Traccar telemetry fetch error');
+      const positions = await posRes.json();
+      const pos = Array.isArray(positions) ? positions[0] : positions;
+      if (!pos || pos.latitude == null || pos.longitude == null) throw new Error('No Traccar position');
+      hwLat = parseFloat(pos.latitude);
+      hwLng = parseFloat(pos.longitude);
+      hwSpeed = parseFloat(pos.speed || 0);
+      hwHeading = parseFloat(pos.course || pos.heading || 0);
+    } else if (hwProvider === 'custom_api' && hwEndpointUrl.startsWith('https://')) {
+      const targetUrl = hwEndpointUrl.includes('{deviceId}')
+        ? hwEndpointUrl.replaceAll('{deviceId}', encodeURIComponent(trackerId))
+        : `${hwEndpointUrl}${hwEndpointUrl.includes('?') ? '&' : '?'}deviceId=${encodeURIComponent(trackerId)}`;
+      const customRes = await fetch(targetUrl, {
+        headers: { 'Authorization': `Bearer ${mmiApiKey}` }
+      });
+      if (!customRes.ok) throw new Error('Custom GPS API fetch error');
+      const customJson = await customRes.json();
+      const point = customJson?.data?.[0] || customJson;
+      hwLat = parseFloat(point.lat ?? point.latitude);
+      hwLng = parseFloat(point.lng ?? point.lon ?? point.longitude);
+      hwSpeed = parseFloat(point.speed || 0);
+      hwHeading = parseFloat(point.heading || point.course || 0);
+    } else {
+      if (!mmiClientSecret) throw new Error('MapmyIndia client secret missing');
+      const authRes = await fetch('https://outpost.mapmyindia.com/api/security/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'client_credentials',
+          client_id: mmiApiKey,
+          client_secret: mmiClientSecret
+        })
+      });
+      if (!authRes.ok) throw new Error('Hardware telemetry auth error');
+      const { access_token } = await authRes.json();
+
+      const liveRes = await fetch(
+        `https://apis.mapmyindia.com/intouch/v1/${encodeURIComponent(mmiApiKey)}/getLiveData?deviceId=${encodeURIComponent(trackerId)}`,
+        { headers: { 'Authorization': `Bearer ${access_token}` } }
+      );
+      if (!liveRes.ok) throw new Error('Hardware telemetry fetch error');
+      const liveData = await liveRes.json();
+      const deviceData = liveData?.data?.[0];
+      if (!deviceData) throw new Error('No hardware telemetry');
+      hwLat = parseFloat(deviceData.latitude);
+      hwLng = parseFloat(deviceData.longitude);
+      hwSpeed = parseFloat(deviceData.speed || 0);
+      hwHeading = parseFloat(deviceData.heading || 0);
+    }
+
+    if (!Number.isFinite(hwLat) || !Number.isFinite(hwLng)) {
+      throw new Error('Invalid hardware coordinates');
+    }
 
     const hwLocation = {
       busId: lookupKey,
       tenantId: effectiveTenant,
-      lat: parseFloat(deviceData.latitude),
-      lng: parseFloat(deviceData.longitude),
-      speed: parseFloat(deviceData.speed || 0),
-      heading: parseFloat(deviceData.heading || 0),
+      lat: hwLat,
+      lng: hwLng,
+      speed: hwSpeed,
+      heading: hwHeading,
       isTracking: true,
       timestamp: now,
       activeWatchers,
-      source: 'mapmyindia'
+      source: hwProvider
     };
 
     entry.locationData = hwLocation;

@@ -332,10 +332,12 @@ service cloud.firestore {
     // SYSTEM & MULTI-TENANT CONFIGURATION
     // =========================================================================
     match /settings/{settingId} {
-      // Encrypted telematics credentials & platform integrations are strictly Owner-only
-      allow read, write: if settingId in ['tracking', 'maps', 'integrations']
-        ? isPlatformOwner()
-        : (isAuthorizedUser() && (request.method == 'get' || request.method == 'list' ? true : isAdmin()));
+      // Campus Admins manage their own campus GPS hardware tracking settings; global integrations remain Owner-only
+      allow read, write: if settingId == 'tracking'
+        ? isAdmin()
+        : (settingId in ['maps', 'integrations']
+          ? isPlatformOwner()
+          : (isAuthorizedUser() && (request.method == 'get' || request.method == 'list' ? true : isAdmin())));
     }
 
     match /sub-institutes/{instId} {

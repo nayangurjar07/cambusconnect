@@ -82,6 +82,7 @@ export function AdminTracking() {
           speed: cached.speed ?? b.speed,
           isTracking: cached.isTracking ?? b.isTracking,
           lastUpdated: cached.timestamp,
+          locationSource: cached.source || b.locationSource,
           activeWatchers: cached.activeWatchers ?? b.activeWatchers,
           activeBroadcaster: cached.activeBroadcaster || b.activeBroadcaster
         };

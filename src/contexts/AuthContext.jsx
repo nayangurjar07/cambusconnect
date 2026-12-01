@@ -30,7 +30,15 @@ import { useTenant } from './TenantContext';
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const { tenantKey, tenant, isSubdomainLocked, changeTenant, setOwnerDirectoryEnabled } = useTenant();
+  const {
+    tenantKey,
+    tenant,
+    tenantLoading,
+    campusFirebaseVersion,
+    isSubdomainLocked,
+    changeTenant,
+    setOwnerDirectoryEnabled
+  } = useTenant();
   const [currentUser, setCurrentUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [role, setRole] = useState(null);
@@ -102,6 +110,8 @@ export function AuthProvider({ children }) {
   };
 
   useEffect(() => {
+    if (tenantLoading) return;
+
     const clearProfileSub = () => {
       if (profileUnsubRef.current) {
         profileUnsubRef.current();
@@ -196,7 +206,7 @@ export function AuthProvider({ children }) {
       clearProfileSub();
       unsubscribe();
     };
-  }, []);
+  }, [tenantLoading, campusFirebaseVersion]);
 
   // Dedicated Owner Control-Plane Auth Listener (never touches campus Firebase)
   useEffect(() => {

@@ -4,6 +4,8 @@ import {
   getActiveTenant,
   setActiveTenantKey,
   switchTenant,
+  subscribeCampusFirebaseChange,
+  getCampusFirebaseVersion,
   resolveTenantSubdomain,
   sanitizeTenantSlug
 } from '../config/firebase';
@@ -40,6 +42,13 @@ export function TenantProvider({ children }) {
   const [allTenantsMap, setAllTenantsMap] = useState({});
   const [allTenantsList, setAllTenantsList] = useState([]);
   const [isOwnerDirectoryEnabled, setOwnerDirectoryEnabled] = useState(false);
+  const [campusFirebaseVersion, setCampusFirebaseVersion] = useState(() => getCampusFirebaseVersion());
+
+  useEffect(() => {
+    return subscribeCampusFirebaseChange((nextVersion) => {
+      setCampusFirebaseVersion(nextVersion);
+    });
+  }, []);
 
   // Sync active tenant document dynamically from Firestore `/tenants/{tenantKey}`
   useEffect(() => {
@@ -57,7 +66,7 @@ export function TenantProvider({ children }) {
 
     const unsub = subscribeToTenantConfig(
       tenantKey,
-      (docData) => {
+      async (docData) => {
         if (!docData) {
           setTenant(makeFallbackTenant(tenantKey));
           setTenantNotFound(false);
@@ -67,7 +76,9 @@ export function TenantProvider({ children }) {
         } else {
           setTenantNotFound(false);
           if (tenantKey !== 'default' && docData.firebaseConfig) {
-            switchTenant(tenantKey, docData.firebaseConfig).catch(() => {});
+            await switchTenant(tenantKey, docData.firebaseConfig).catch(() => {});
+          } else if (tenantKey === 'default') {
+            await switchTenant('default').catch(() => {});
           }
           setTenant({
             ...makeFallbackTenant(tenantKey),
@@ -166,6 +177,7 @@ export function TenantProvider({ children }) {
         tenantNotFound,
         subdomainSlug,
         isSubdomainLocked,
+        campusFirebaseVersion,
         changeTenant,
         updateTenantBranding,
         setOwnerDirectoryEnabled,

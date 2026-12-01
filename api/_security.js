@@ -1,5 +1,6 @@
 // api/_security.js
 // Shared security middleware & helpers for Vercel serverless API routes
+import crypto from 'crypto';
 
 const STATIC_ALLOWED_ORIGINS = new Set([
   'http://localhost:3000',
@@ -112,7 +113,8 @@ export function getFirebaseServerEnv() {
   const projectId = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
   const firebaseApiKey = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
   const databaseURL = (process.env.FIREBASE_DATABASE_URL || process.env.VITE_FIREBASE_DATABASE_URL || '').trim();
-  return { projectId, firebaseApiKey, databaseURL };
+  const ownerProjectId = (process.env.OWNER_FIREBASE_PROJECT_ID || process.env.VITE_OWNER_FIREBASE_PROJECT_ID || '').trim();
+  return { projectId, firebaseApiKey, databaseURL, ownerProjectId };
 }
 
 export function sanitizeDocId(raw) {
@@ -165,24 +167,135 @@ export function parseFirestoreFields(fields) {
   return obj;
 }
 
-export async function verifyFirebaseToken(idToken, apiKey) {
-  if (!idToken || typeof idToken !== 'string' || idToken.length > 4096) {
+const GOOGLE_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+let cachedGoogleCerts = { certs: null, expiresAt: 0 };
+
+async function getGooglePublicCerts(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedGoogleCerts.certs && now < cachedGoogleCerts.expiresAt) {
+    return cachedGoogleCerts.certs;
+  }
+  const res = await fetch(GOOGLE_CERTS_URL);
+  if (!res.ok) {
+    throw new Error('Could not fetch Firebase public verification certificates');
+  }
+  const certs = await res.json();
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+  const ttlMs = maxAgeMatch ? Math.min(3600 * 1000, Number(maxAgeMatch[1]) * 1000) : 10 * 60 * 1000;
+  cachedGoogleCerts = { certs, expiresAt: now + ttlMs };
+  return certs;
+}
+
+function decodeBase64Url(str) {
+  const pad = '='.repeat((4 - (str.length % 4)) % 4);
+  return Buffer.from(str.replace(/-/g, '+').replace(/_/g, '/') + pad, 'base64');
+}
+
+export async function verifyFirebaseToken(idToken, apiKey = '', expectedTenantSlug = '') {
+  if (!idToken || typeof idToken !== 'string' || idToken.length > 8192) {
     throw new Error('Invalid token');
   }
-  const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idToken })
-  });
-  if (!response.ok) {
-    throw new Error('Invalid token authentication');
+
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed Firebase JWT');
   }
-  const data = await response.json();
-  const user = data.users && data.users[0];
-  if (!user) {
-    throw new Error('User token not found');
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(decodeBase64Url(headerB64).toString('utf8'));
+    payload = JSON.parse(decodeBase64Url(payloadB64).toString('utf8'));
+  } catch {
+    throw new Error('Malformed JWT segments');
   }
-  return user;
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported JWT algorithm');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const projectId = String(payload.aud || '').trim();
+  if (!projectId || !/^[a-z0-9-]+$/i.test(projectId)) {
+    throw new Error('Invalid token audience');
+  }
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+    throw new Error('Invalid token issuer');
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Token expired');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Token issued-at invalid');
+  }
+  if (!payload.sub) {
+    throw new Error('Token missing subject');
+  }
+
+  let certs = await getGooglePublicCerts(false);
+  if (!certs[header.kid]) {
+    certs = await getGooglePublicCerts(true);
+  }
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    throw new Error('Unknown Firebase signing key');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const sigValid = verifier.verify(certPem, decodeBase64Url(sigB64));
+  if (!sigValid) {
+    throw new Error('Invalid Firebase token signature');
+  }
+
+  // Ensure token belongs to default campus, Owner control-plane, or a registered tenant in ownerDb
+  const { projectId: defaultPid, ownerProjectId } = getFirebaseServerEnv();
+  const isKnownCore = projectId === defaultPid || (ownerProjectId && projectId === ownerProjectId);
+
+  if (!isKnownCore) {
+    if (!ownerProjectId) {
+      throw new Error('Unauthorized Firebase project');
+    }
+    const cleanSlug = normalizeTenantSlug(expectedTenantSlug);
+    let tenantAuthorized = false;
+    if (cleanSlug && cleanSlug !== 'default') {
+      const tRes = await fetch(
+        `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(ownerProjectId)}/databases/(default)/documents/tenants/${encodeURIComponent(cleanSlug)}`
+      );
+      if (tRes.ok) {
+        const tDoc = await tRes.json();
+        const tFields = parseFirestoreFields(tDoc.fields);
+        if (tFields?.firebaseConfig?.projectId === projectId && (tFields?.status || 'active') === 'active') {
+          tenantAuthorized = true;
+        }
+      }
+    }
+    if (!tenantAuthorized) {
+      throw new Error('Firebase project is not an authorized active tenant');
+    }
+  }
+
+  // Optional revocation/account lookup check when matching the default project API key
+  if (apiKey && projectId === defaultPid) {
+    const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken })
+    });
+    if (!response.ok) {
+      throw new Error('Token revoked or user disabled');
+    }
+  }
+
+  return {
+    localId: payload.user_id || payload.sub,
+    email: payload.email || '',
+    emailVerified: Boolean(payload.email_verified),
+    projectId
+  };
 }
 
 export async function getAuthorizedUserProfile(idToken, rawEmail, projectId) {
@@ -232,7 +345,8 @@ export async function getAuthorizedUserProfile(idToken, rawEmail, projectId) {
 export function buildBusDocPath(projectId, tenantId, busId) {
   const safeProject = encodeURIComponent(projectId);
   const safeBusId = encodeURIComponent(busId);
-  if (tenantId && tenantId !== 'default') {
+  const { projectId: defaultPid } = getFirebaseServerEnv();
+  if (tenantId && tenantId !== 'default' && projectId === defaultPid) {
     const safeTenant = encodeURIComponent(tenantId);
     return `https://firestore.googleapis.com/v1/projects/${safeProject}/databases/(default)/documents/tenants/${safeTenant}/buses/${safeBusId}`;
   }

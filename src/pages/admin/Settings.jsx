@@ -2,11 +2,12 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Settings as SettingsIcon, Save, Building2, Radio,
-  RefreshCw
+  RefreshCw, Cpu, Lock, Eye, EyeOff, CheckCircle2
 } from 'lucide-react';
 import { useTenant } from '../../contexts/TenantContext';
 import { useToast } from '../../contexts/ToastContext';
 import { saveTenantSettings, buildSubdomainUrls } from '../../services/tenants';
+import { auth, db, doc, getDoc, getActiveTenantKey } from '../../config/firebase';
 import { Input } from '../../components/ui/Input';
 import { Button } from '../../components/ui/Button';
 import { Tabs } from '../../components/ui/Tabs';
@@ -34,6 +35,83 @@ export function AdminSettings() {
   const [autoVerify, setAutoVerify] = useState(
     () => tenant?.settings?.autoVerifyBoardings ?? localStorage.getItem('auto_verify_boardings') !== 'false'
   );
+
+  // Per-Tenant GPS Hardware State
+  const [hwProvider, setHwProvider] = useState('traccar');
+  const [hwEndpointUrl, setHwEndpointUrl] = useState('');
+  const [hwApiKey, setHwApiKey] = useState('');
+  const [hwClientSecret, setHwClientSecret] = useState('');
+  const [showHwKey, setShowHwKey] = useState(false);
+  const [showHwSecret, setShowHwSecret] = useState(false);
+  const [hwConfigured, setHwConfigured] = useState(false);
+  const [savingHw, setSavingHw] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const loadTrackingMeta = async () => {
+      try {
+        const key = getActiveTenantKey();
+        const ref = key && key !== 'default' ? doc(db, 'tenants', key, 'settings', 'tracking') : doc(db, 'settings', 'tracking');
+        const snap = await getDoc(ref).catch(() => null);
+        const altSnap = !snap?.exists() && key !== 'default' ? await getDoc(doc(db, 'settings', 'tracking')).catch(() => null) : null;
+        const data = snap?.exists() ? snap.data() : (altSnap?.exists() ? altSnap.data() : null);
+        if (active && data) {
+          if (data.provider) setHwProvider(data.provider);
+          if (data.endpointUrl) setHwEndpointUrl(data.endpointUrl);
+          setHwConfigured(Boolean(data.apiKeyEncrypted || data.provider));
+        }
+      } catch {
+        // ignore if not configured yet
+      }
+    };
+    loadTrackingMeta();
+    return () => { active = false; };
+  }, [tenantKey]);
+
+  const handleSaveHardware = async (e) => {
+    e.preventDefault();
+    if (!hwApiKey.trim()) {
+      showError('Please enter your GPS Hardware API Key / Token.');
+      return;
+    }
+    if ((hwProvider === 'traccar' || hwProvider === 'custom_api') && !hwEndpointUrl.trim()) {
+      showError('Please enter your GPS gateway base URL.');
+      return;
+    }
+    setSavingHw(true);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Admin authentication required');
+
+      const res = await fetch('/api/save-settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          provider: hwProvider,
+          endpointUrl: hwEndpointUrl.trim(),
+          apiKey: hwApiKey.trim(),
+          clientSecret: hwClientSecret.trim() || hwApiKey.trim(),
+          tenantId: tenantKey
+        })
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed saving hardware GPS configuration');
+      }
+      setHwConfigured(true);
+      setHwApiKey('');
+      setHwClientSecret('');
+      showSuccess('GPS Hardware gateway encrypted and saved for your campus!');
+    } catch (err) {
+      showError(err.message || 'Failed saving GPS Hardware config');
+    } finally {
+      setSavingHw(false);
+    }
+  };
 
   useEffect(() => {
     setInstituteName(tenant?.branding?.name || '');
@@ -107,6 +185,7 @@ export function AdminSettings() {
         tabs={[
           { id: 'general', label: 'General & Branding' },
           { id: 'fleet', label: 'Fleet & Policy Parameters' },
+          { id: 'hardware', label: 'GPS Hardware' },
           { id: 'schema', label: 'Student CSV Schema' }
         ]}
         activeTab={activeTab}
@@ -262,14 +341,11 @@ export function AdminSettings() {
               </div>
             </div>
 
-            {/* API keys & infrastructure credentials are managed in Owner → Settings */}
             <div className="pt-3 border-t border-slate-100">
               <div className="flex items-center gap-2 p-3 bg-blue-50 rounded-xl border border-blue-200">
-                <svg className="w-4 h-4 text-blue-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
+                <Cpu className="w-4 h-4 text-blue-600 shrink-0" />
                 <p className="text-xs text-blue-800">
-                  <strong>API keys</strong> (Google Maps, Telematics, Firebase) are managed in the <strong>Owner → Infrastructure Settings</strong> panel.
+                  Using dedicated vehicle GPS devices instead of driver phones? Configure your gateway under the <strong>GPS Hardware</strong> tab and assign Tracker IDs in <strong>Fleet → Buses</strong>.
                 </p>
               </div>
             </div>
@@ -307,7 +383,125 @@ export function AdminSettings() {
         </form>
       )}
 
-      {/* ─── TAB 3: Student CSV Schema ─── */}
+      {/* ─── TAB 3: Per-Tenant GPS Hardware Integration ─── */}
+      {activeTab === 'hardware' && (
+        <form onSubmit={handleSaveHardware} className="space-y-5">
+          <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-[0_4px_20px_rgba(0,0,0,0.04)] border border-slate-200/80 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <Cpu className="w-5 h-5 text-blue-600 shrink-0" />
+                <h3 className="text-xs sm:text-sm font-extrabold text-slate-800 uppercase tracking-wider sm:tracking-widest truncate">
+                  Campus GPS Hardware Gateway
+                </h3>
+              </div>
+              <Badge variant={hwConfigured ? 'success' : 'neutral'} dot>
+                {hwConfigured ? 'Gateway Configured' : 'Not Configured'}
+              </Badge>
+            </div>
+
+            <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-xl flex items-start gap-3">
+              <Lock className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+              <p className="text-xs text-blue-800 leading-relaxed min-w-0">
+                Connect dedicated OBD/AIS-140/Teltonika GPS trackers for buses that do not rely on driver phone sharing.
+                Credentials are encrypted at rest inside your campus database and never shown to students or drivers.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">GPS Hardware Provider</label>
+                <select
+                  value={hwProvider}
+                  onChange={(e) => setHwProvider(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-base sm:text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                >
+                  <option value="traccar">Traccar / Open-Source GPS Server</option>
+                  <option value="mapmyindia">MapmyIndia / Mappls Intouch</option>
+                  <option value="custom_api">Custom REST GPS API</option>
+                </select>
+              </div>
+
+              {(hwProvider === 'traccar' || hwProvider === 'custom_api') && (
+                <Input
+                  label={hwProvider === 'traccar' ? 'Traccar Server URL' : 'GPS Endpoint URL (use {deviceId})'}
+                  type="url"
+                  placeholder={
+                    hwProvider === 'traccar'
+                      ? 'https://gps.yourcampus.edu'
+                      : 'https://gps-api.vendor.com/v1/location?deviceId={deviceId}'
+                  }
+                  value={hwEndpointUrl}
+                  onChange={(e) => setHwEndpointUrl(e.target.value)}
+                  required
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {hwProvider === 'mapmyindia' ? 'Client ID / API Key' : 'API Bearer Token / Key'}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showHwKey ? 'text' : 'password'}
+                    value={hwApiKey}
+                    onChange={(e) => setHwApiKey(e.target.value)}
+                    placeholder={hwConfigured ? 'Enter new key to rotate' : 'Enter API key / token'}
+                    className="w-full px-3.5 py-2.5 pr-11 bg-white border border-slate-200 rounded-xl text-base sm:text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowHwKey((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showHwKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {hwProvider === 'mapmyindia' && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">Client Secret</label>
+                  <div className="relative">
+                    <input
+                      type={showHwSecret ? 'text' : 'password'}
+                      value={hwClientSecret}
+                      onChange={(e) => setHwClientSecret(e.target.value)}
+                      placeholder="Enter client secret"
+                      className="w-full px-3.5 py-2.5 pr-11 bg-white border border-slate-200 rounded-xl text-base sm:text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowHwSecret((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      {showHwSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                icon={hwConfigured ? CheckCircle2 : Save}
+                isLoading={savingHw}
+                className="w-full sm:w-auto rounded-2xl px-6 font-bold shadow-md shadow-blue-500/20"
+              >
+                Save GPS Hardware Config
+              </Button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* ─── TAB 4: Student CSV Schema ─── */}
       {activeTab === 'schema' && (
         <StudentSchemaEditor />
       )}

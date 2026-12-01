@@ -85,7 +85,16 @@ export function OwnerDashboard() {
     emailDomains: '',
     primaryColor: '#2563eb',
     customDomain: '',
-    logoUrl: ''
+    logoUrl: '',
+    firebaseConfig: {
+      apiKey: '',
+      authDomain: '',
+      projectId: '',
+      storageBucket: '',
+      messagingSenderId: '',
+      appId: '',
+      databaseURL: ''
+    }
   });
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -180,7 +189,16 @@ export function OwnerDashboard() {
       emailDomains: Array.isArray(t.emailDomains) ? t.emailDomains.join(', ') : '',
       primaryColor: t.branding?.colors?.primary || '#2563eb',
       customDomain: t.customDomain || '',
-      logoUrl: t.branding?.logoUrl || ''
+      logoUrl: t.branding?.logoUrl || '',
+      firebaseConfig: {
+        apiKey: t.firebaseConfig?.apiKey || '',
+        authDomain: t.firebaseConfig?.authDomain || '',
+        projectId: t.firebaseConfig?.projectId || '',
+        storageBucket: t.firebaseConfig?.storageBucket || '',
+        messagingSenderId: t.firebaseConfig?.messagingSenderId || '',
+        appId: t.firebaseConfig?.appId || '',
+        databaseURL: t.firebaseConfig?.databaseURL || ''
+      }
     });
   };
 
@@ -265,7 +283,7 @@ export function OwnerDashboard() {
         }
       />
 
-      {/* Live Multi-Tenant Platform KPIs (Zero hardcoded figures) */}
+      {/* Live Multi-Tenant Platform KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <MetricCard
           title="Active Campuses"
@@ -276,20 +294,20 @@ export function OwnerDashboard() {
         <MetricCard
           title="Campus Admins"
           value={metricsLoading ? '—' : metrics.activeAdmins}
-          subtitle="Verified administrators"
+          subtitle="Provisioned administrators"
           icon={ShieldCheck}
         />
         <MetricCard
-          title="Total Fleet"
-          value={metricsLoading ? '—' : `${metrics.totalBuses} Buses`}
-          subtitle={`${metrics.totalStudents} enrolled students`}
+          title="Dedicated Firebases"
+          value={metricsLoading ? '—' : allTenantsList.filter((t) => Boolean(t.firebaseConfig?.projectId)).length}
+          subtitle="Isolated institute projects"
           icon={Bus}
         />
         <MetricCard
-          title="Today's Boardings"
-          value={metricsLoading ? '—' : metrics.todayBoardings}
-          subtitle="Verified scans today"
-          icon={Users}
+          title="Suspended Tenants"
+          value={metricsLoading ? '—' : Math.max(0, metrics.totalTenants - metrics.activeTenants)}
+          subtitle="Paused portals"
+          icon={PauseCircle}
         />
       </div>
 
@@ -385,6 +403,12 @@ export function OwnerDashboard() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-gray-400">Tenant ID:</span>
                       <code className="font-mono font-semibold text-gray-800">{item.id}</code>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-gray-400">Firebase Project:</span>
+                      <code className="font-mono font-semibold text-blue-700 truncate">
+                        {item.firebaseConfig?.projectId || 'Not configured'}
+                      </code>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-gray-400">Provisioned Admins:</span>
@@ -514,13 +538,16 @@ export function OwnerDashboard() {
               <Button
                 variant="primary"
                 size="sm"
+                icon={ExternalLink}
                 onClick={() => {
+                  const targetUrl = provisionReceipt.launchUrl;
                   setIsRegisterOpen(false);
-                  changeTenant(provisionReceipt.slug);
-                  navigate('/admin/dashboard');
+                  if (targetUrl) {
+                    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+                  }
                 }}
               >
-                Switch &amp; Open Campus Console
+                Open Campus Login
               </Button>
             </div>
           </div>
@@ -809,6 +836,55 @@ export function OwnerDashboard() {
               onChange={(e) => setEditForm({ ...editForm, customDomain: e.target.value })}
             />
           </div>
+
+          <div className="pt-3 border-t border-slate-200 space-y-2.5">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+              Dedicated Institute Firebase Credentials
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <Input
+                label="Firebase Project ID"
+                value={editForm.firebaseConfig?.projectId || ''}
+                onChange={(e) =>
+                  setEditForm({
+                    ...editForm,
+                    firebaseConfig: { ...editForm.firebaseConfig, projectId: e.target.value }
+                  })
+                }
+              />
+              <Input
+                label="Firebase API Key"
+                value={editForm.firebaseConfig?.apiKey || ''}
+                onChange={(e) =>
+                  setEditForm({
+                    ...editForm,
+                    firebaseConfig: { ...editForm.firebaseConfig, apiKey: e.target.value }
+                  })
+                }
+              />
+              <Input
+                label="Auth Domain"
+                value={editForm.firebaseConfig?.authDomain || ''}
+                onChange={(e) =>
+                  setEditForm({
+                    ...editForm,
+                    firebaseConfig: { ...editForm.firebaseConfig, authDomain: e.target.value }
+                  })
+                }
+              />
+              <Input
+                label="App ID"
+                value={editForm.firebaseConfig?.appId || ''}
+                onChange={(e) =>
+                  setEditForm({
+                    ...editForm,
+                    firebaseConfig: { ...editForm.firebaseConfig, appId: e.target.value }
+                  })
+                }
+              />
+            </div>
+          </div>
+
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-gray-100">
             <Button type="button" variant="ghost" size="sm" onClick={() => setEditingTenant(null)}>
               Cancel

@@ -24,7 +24,7 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { login, loginGoogle, isAuthenticated, role, loading } = useAuth();
-  const { tenant, tenantKey, tenantNotFound, tenantStatus, isSubdomainLocked } = useTenant();
+  const { tenant, tenantKey, tenantLoading, tenantNotFound, tenantStatus, isSubdomainLocked } = useTenant();
   const { showError, showSuccess } = useToast();
 
   const [selectedRole, setSelectedRole] = useState('student');
@@ -247,9 +247,10 @@ export function LoginPage() {
                   size="md"
                   className="w-full py-3 rounded-2xl font-semibold shadow-md shadow-blue-500/20 active:scale-[0.98] transition-all"
                   icon={ArrowRight}
-                  isLoading={isLoading}
+                  isLoading={isLoading || tenantLoading}
+                  disabled={tenantNotFound}
                 >
-                  Sign In as {roles.find(r => r.id === selectedRole)?.label}
+                  {tenantLoading ? 'Connecting Campus...' : `Sign In as ${roles.find(r => r.id === selectedRole)?.label}`}
                 </Button>
 
                 <div className="relative my-4">

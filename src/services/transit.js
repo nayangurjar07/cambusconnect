@@ -131,9 +131,10 @@ export async function createBus(data) {
     secondaryConductor: data.secondaryConductor || null,
     status: data.status || 'On Time',
     headcount: Math.min(Number(data.capacity) || 45, Math.max(0, Number(data.headcount) || 0)),
+    trackerId: data.trackerId || data.tracking?.trackerId || '',
     tracking: {
-      sourceType: data.sourceType || 'driver_phone',
-      trackerId: data.trackerId || '',
+      sourceType: data.sourceType || data.tracking?.sourceType || 'driver_phone',
+      trackerId: data.trackerId || data.tracking?.trackerId || '',
       isOnline: false
     },
     isTracking: false,
@@ -579,11 +580,18 @@ export function getBusTrackingHealth(bus, staleThresholdSeconds = 110) {
   }
 
   const broadcaster = bus.activeBroadcaster;
-  const broadcasterLabel = broadcaster 
+  const hwId = bus.trackerId || bus.tracking?.trackerId;
+  const isHwSource =
+    bus.tracking?.sourceType === 'hardware_gps' ||
+    ['traccar', 'mapmyindia', 'custom_api'].includes(bus.locationSource);
+
+  const broadcasterLabel = broadcaster
     ? `${broadcaster.roleTier === 'secondary' ? 'Secondary' : 'Primary'} ${broadcaster.role === 'conductor' ? 'Conductor' : 'Driver'}${broadcaster.name ? ` (${broadcaster.name})` : ''}`
+    : isHwSource
+    ? `Hardware GPS${hwId ? ` (#${hwId})` : ''}`
     : (bus.driver ? `Driver: ${bus.driver}` : 'Unassigned Crew');
 
-  const isExplicitlyTracking = bus.isTracking === true || Boolean(broadcaster);
+  const isExplicitlyTracking = bus.isTracking === true || Boolean(broadcaster) || isHwSource;
 
   if (diffSec <= staleThresholdSeconds && bus.isTracking !== false) {
     const isEco = bus.trackingMode === 'ECO_IDLE' && (bus.activeWatchers || 0) === 0;

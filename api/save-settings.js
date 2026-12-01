@@ -5,9 +5,35 @@ import {
   enforceCors,
   applyRateLimit,
   getFirebaseServerEnv,
+  normalizeTenantSlug,
   verifyFirebaseToken,
   getAuthorizedUserProfile
 } from './_security.js';
+
+const ALLOWED_PROVIDERS = new Set(['traccar', 'mapmyindia', 'custom_api']);
+
+function isSafeHttpsUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host === '169.254.169.254'
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function encrypt(text, key) {
   const iv = crypto.randomBytes(16);
@@ -44,16 +70,22 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Invalid JSON payload' });
   }
 
+  const provider = ALLOWED_PROVIDERS.has(String(body.provider || '').trim())
+    ? String(body.provider).trim()
+    : 'mapmyindia';
+  const endpointUrl = typeof body.endpointUrl === 'string' ? body.endpointUrl.trim() : '';
   const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
-  const clientSecret = typeof body.clientSecret === 'string' ? body.clientSecret.trim() : '';
-  if (!apiKey || !clientSecret) {
-    return res.status(400).json({ error: 'Missing parameters: apiKey or clientSecret' });
+  const clientSecret = typeof body.clientSecret === 'string' ? body.clientSecret.trim() : apiKey;
+  const tenantSlug = normalizeTenantSlug(body.tenantId) || 'default';
+
+  if (!apiKey) {
+    return res.status(400).json({ error: 'Missing required parameter: apiKey' });
+  }
+  if ((provider === 'traccar' || provider === 'custom_api') && !isSafeHttpsUrl(endpointUrl)) {
+    return res.status(400).json({ error: 'A valid public HTTPS endpoint URL is required for this GPS provider' });
   }
 
-  const { projectId, firebaseApiKey } = getFirebaseServerEnv();
-  if (!projectId || !firebaseApiKey) {
-    return res.status(500).json({ error: 'Server configuration missing Firebase keys' });
-  }
+  const { projectId: defaultProjectId, firebaseApiKey } = getFirebaseServerEnv();
 
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -63,14 +95,19 @@ export default async function handler(req, res) {
 
   let authUser;
   try {
-    authUser = await verifyFirebaseToken(idToken, firebaseApiKey);
+    authUser = await verifyFirebaseToken(idToken, firebaseApiKey, tenantSlug);
   } catch {
     return res.status(401).json({ error: 'Authentication failed' });
   }
 
-  const userProfile = await getAuthorizedUserProfile(idToken, authUser.email, projectId);
-  if (!userProfile || !['owner', 'superadmin'].includes(userProfile.role)) {
-    return res.status(403).json({ error: 'Access denied: Platform owner privileges required' });
+  const targetProjectId = authUser.projectId || defaultProjectId;
+  if (!targetProjectId) {
+    return res.status(500).json({ error: 'Unable to determine target Firebase project' });
+  }
+
+  const userProfile = await getAuthorizedUserProfile(idToken, authUser.email, targetProjectId);
+  if (!userProfile || !['admin', 'owner', 'superadmin'].includes(userProfile.role)) {
+    return res.status(403).json({ error: 'Access denied: Campus Admin privileges required' });
   }
 
   const encryptionKey = process.env.ENCRYPTION_KEY;
@@ -82,7 +119,12 @@ export default async function handler(req, res) {
     const apiKeyEncrypted = encrypt(apiKey, encryptionKey);
     const clientSecretEncrypted = encrypt(clientSecret, encryptionKey);
 
-    const patchUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/settings/tracking`;
+    const docPath =
+      targetProjectId === defaultProjectId && tenantSlug !== 'default'
+        ? `tenants/${encodeURIComponent(tenantSlug)}/settings/tracking`
+        : 'settings/tracking';
+
+    const patchUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(targetProjectId)}/databases/(default)/documents/${docPath}`;
     const patchRes = await fetch(patchUrl, {
       method: 'PATCH',
       headers: {
@@ -91,7 +133,8 @@ export default async function handler(req, res) {
       },
       body: JSON.stringify({
         fields: {
-          provider: { stringValue: 'mapmyindia' },
+          provider: { stringValue: provider },
+          endpointUrl: { stringValue: endpointUrl },
           apiKeyEncrypted: { stringValue: apiKeyEncrypted },
           clientSecretEncrypted: { stringValue: clientSecretEncrypted }
         }

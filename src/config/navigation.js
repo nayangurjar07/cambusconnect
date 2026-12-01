@@ -120,8 +120,7 @@ export function getNavGroupsForRole(role) {
           label: 'Platform',
           items: [
             { label: 'Dashboard', path: '/owner/dashboard', icon: LayoutDashboard, end: true },
-            { label: 'Tenants', path: '/owner/tenants', icon: Building2 },
-            { label: 'Fleet Overview', path: '/admin/track', icon: Map },
+            { label: 'Institutes & Keys', path: '/owner/tenants', icon: Building2 },
             { label: 'Settings', path: '/owner/settings', icon: Settings },
           ],
         },
@@ -160,8 +159,7 @@ export function getBottomTabsForRole(role) {
     case 'superadmin':
       return [
         { label: 'Platform', path: '/owner/dashboard', icon: LayoutDashboard, end: true },
-        { label: 'Tenants', path: '/owner/tenants', icon: Building2 },
-        { label: 'Fleet', path: '/admin/track', icon: Map },
+        { label: 'Institutes', path: '/owner/tenants', icon: Building2 },
         { label: 'Settings', path: '/owner/settings', icon: Settings },
       ];
     default:

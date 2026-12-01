@@ -78,6 +78,7 @@ export function StudentTrack() {
         speed: cachedTelemetry.speed ?? base.speed,
         isTracking: cachedTelemetry.isTracking ?? base.isTracking,
         lastUpdated: cachedTelemetry.timestamp,
+        locationSource: cachedTelemetry.source || base.locationSource,
         activeWatchers: cachedTelemetry.activeWatchers ?? base.activeWatchers,
         activeBroadcaster: cachedTelemetry.activeBroadcaster || base.activeBroadcaster
       };
