@@ -1,10 +1,12 @@
 // src/App.jsx
-import React, { useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
+import React, { useEffect, useLayoutEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useParams, useLocation } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { TenantProvider, useTenant } from './contexts/TenantContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import { AppShell } from './components/layout/AppShell';
+import { DEFAULT_SAAS_BRANDING } from './services/tenants';
+import { applyBrandThemeColor } from './utils/theme';
 
 // Public pages
 import { LandingPage } from './pages/Landing';
@@ -80,6 +82,46 @@ function NetworkStatusListener() {
   return null;
 }
 
+const CAMPUS_PORTAL_PREFIXES = ['/student', '/driver', '/conductor', '/admin'];
+
+function isCampusPortalPath(pathname = '') {
+  return CAMPUS_PORTAL_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+}
+
+/**
+ * Applies institute brand colors strictly inside campus portals (/student, /driver, /admin),
+ * keeping universal /login, public landing (/), and Owner Control Plane (/owner/*) in default blue.
+ */
+function RouteThemeSync() {
+  const location = useLocation();
+  const { tenant, tenantKey } = useTenant();
+  const pathname = location?.pathname || '/';
+  const isCampusRoute = isCampusPortalPath(pathname);
+  const isOwnerRoute = pathname === '/owner' || pathname.startsWith('/owner/');
+
+  useLayoutEffect(() => {
+    if (isCampusRoute) {
+      const primaryHex = tenant?.branding?.colors?.primary || DEFAULT_SAAS_BRANDING.colors.primary;
+      applyBrandThemeColor(primaryHex);
+      if (tenant?.branding?.shortName && tenantKey !== 'default') {
+        document.title = `${tenant.branding.shortName} · Cambus Connect`;
+      } else {
+        document.title = 'Cambus Connect — Intelligent Campus Transit Platform';
+      }
+      return;
+    }
+
+    applyBrandThemeColor(DEFAULT_SAAS_BRANDING.colors.primary);
+    document.title = isOwnerRoute
+      ? 'Owner Control Plane · Cambus Connect'
+      : 'Cambus Connect — Intelligent Campus Transit Platform';
+  }, [isCampusRoute, isOwnerRoute, tenant, tenantKey]);
+
+  return null;
+}
+
 export function App() {
   return (
     <TenantProvider>
@@ -87,6 +129,7 @@ export function App() {
         <ToastProvider>
           <NetworkStatusListener />
           <BrowserRouter>
+            <RouteThemeSync />
             <Routes>
               {/* Public & Path-Based Multi-Tenant Routes (Zero-Subdomain Support) */}
               <Route path="/" element={<LandingPage />} />

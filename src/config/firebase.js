@@ -12,6 +12,10 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  memoryLocalCache,
   collection,
   doc,
   getDocs,
@@ -33,7 +37,6 @@ import {
   startAfter,
   startAt,
   getCountFromServer,
-  enableIndexedDbPersistence,
   runTransaction
 } from 'firebase/firestore';
 
@@ -78,9 +81,21 @@ export const defaultCampusFirebaseConfig = {
   databaseURL: (firebaseConfig.databaseURL || '').trim(),
 };
 
+function initFirestoreInstance(targetApp, { multiTab = true } = {}) {
+  const localCache =
+    multiTab && typeof window !== 'undefined' && typeof indexedDB !== 'undefined'
+      ? persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+      : memoryLocalCache();
+  try {
+    return initializeFirestore(targetApp, { localCache });
+  } catch {
+    return getFirestore(targetApp);
+  }
+}
+
 export let app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
 export let auth = getAuth(app);
-export let db = getFirestore(app);
+export let db = initFirestoreInstance(app);
 
 export let ownerApp = null;
 export let ownerAuth = null;
@@ -91,7 +106,7 @@ if (isOwnerFirebaseConfigured) {
     getApps().find((a) => a.name === 'OwnerControlPlane') ||
     initializeApp(ownerFirebaseConfig, 'OwnerControlPlane');
   ownerAuth = getAuth(ownerApp);
-  ownerDb = getFirestore(ownerApp);
+  ownerDb = initFirestoreInstance(ownerApp);
 }
 
 export function isValidCampusFirebaseConfig(cfg) {
@@ -119,17 +134,6 @@ export function isSameAsExistingCampusFirebase(cfg) {
   if (ownerPid && pid === ownerPid) return true;
   if (ownerKey && key === ownerKey) return true;
   return false;
-}
-
-// Enable offline persistence cleanly
-if (typeof window !== 'undefined') {
-  enableIndexedDbPersistence(db).catch((err) => {
-    if (err.code === 'failed-precondition') {
-      console.warn('Multiple tabs open, persistence can only be enabled in one tab at a time.');
-    } else if (err.code === 'unimplemented') {
-      console.warn('The current browser does not support all of the features required to enable persistence');
-    }
-  });
 }
 
 // =========================================================================
@@ -256,6 +260,16 @@ export function isDedicatedCampusFirebaseActive() {
   return isDedicatedCampusFirebase;
 }
 
+export function isSameCampusTenant(tenantA, tenantB) {
+  const a = sanitizeTenantSlug(tenantA) || 'default';
+  const b = sanitizeTenantSlug(tenantB) || 'default';
+  if (a === b) return true;
+  if (!isDedicatedCampusFirebase) {
+    return ['default', PRIMARY_TENANT_SLUG].includes(a) && ['default', PRIMARY_TENANT_SLUG].includes(b);
+  }
+  return false;
+}
+
 export function getCampusFirebaseVersion() {
   return campusFirebaseVersion;
 }
@@ -344,7 +358,7 @@ export async function switchTenant(tenantKey, customFirebaseConfig = null) {
     const campusApp = existingApp || initializeApp(customFirebaseConfig, appName);
     app = campusApp;
     auth = getAuth(campusApp);
-    db = getFirestore(campusApp);
+    db = initFirestoreInstance(campusApp);
     activeCampusFirebaseConfig = customFirebaseConfig;
     isDedicatedCampusFirebase = true;
     changed = nextProjectId !== prevProjectId || nextApiKey !== prevApiKey;
@@ -353,7 +367,7 @@ export async function switchTenant(tenantKey, customFirebaseConfig = null) {
     const defaultApp = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
     app = defaultApp;
     auth = getAuth(defaultApp);
-    db = getFirestore(defaultApp);
+    db = initFirestoreInstance(defaultApp);
     activeCampusFirebaseConfig = firebaseConfig;
     isDedicatedCampusFirebase = false;
     changed = prevDedicated;
@@ -383,7 +397,7 @@ export async function withIsolatedCampusFirebase(targetFirebaseConfig, fn) {
     return await fn({
       app: isolatedApp,
       auth: getAuth(isolatedApp),
-      db: getFirestore(isolatedApp)
+      db: initFirestoreInstance(isolatedApp, { multiTab: false })
     });
   } finally {
     await deleteApp(isolatedApp);
@@ -438,6 +452,5 @@ export {
   startAfter,
   startAt,
   getCountFromServer,
-  enableIndexedDbPersistence,
   runTransaction
 };

@@ -117,18 +117,15 @@ export function LoginPage() {
       {/* Top Simple Nav */}
       <header className="px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between border-b border-slate-200/70 bg-white sticky top-0 z-20">
         <Link to="/" className="flex items-center gap-2.5">
-          <div
-            className="w-9 h-9 rounded-2xl flex items-center justify-center text-white shadow-sm"
-            style={{ backgroundColor: tenant?.branding?.colors?.primary || '#2563eb' }}
-          >
+          <div className="w-9 h-9 rounded-2xl bg-blue-600 flex items-center justify-center text-white shadow-sm">
             <Bus className="w-5 h-5" />
           </div>
           <div>
             <span className="font-bold text-sm text-slate-900 block leading-tight">
-              {tenantKey !== 'default' && tenant?.branding?.name ? tenant.branding.name : 'Cambus Connect'}
+              {isSubdomainLocked && tenantKey !== 'default' && tenant?.branding?.name ? tenant.branding.name : 'Cambus Connect'}
             </span>
             <span className="text-[10px] text-slate-400 font-medium">
-              {tenantKey !== 'default' ? `${tenant?.branding?.shortName || tenantKey.toUpperCase()} Campus Portal` : 'Campus Mobility'}
+              {isSubdomainLocked && tenantKey !== 'default' ? `${tenant?.branding?.shortName || tenantKey.toUpperCase()} Campus Portal` : 'Campus Mobility'}
             </span>
           </div>
         </Link>
@@ -210,8 +207,8 @@ export function LoginPage() {
                     required
                     placeholder={
                       selectedRole === 'student'
-                        ? (tenant?.emailDomains?.[0] ? `ID or name@${tenant.emailDomains[0]}` : 'Enter Student ID or email')
-                        : (tenant?.emailDomains?.[0] ? `staff@${tenant.emailDomains[0]}` : 'Enter institutional email')
+                        ? (isSubdomainLocked && tenant?.emailDomains?.[0] ? `ID or name@${tenant.emailDomains[0]}` : 'Enter Student ID or email')
+                        : (isSubdomainLocked && tenant?.emailDomains?.[0] ? `staff@${tenant.emailDomains[0]}` : 'Enter institutional email')
                     }
                     value={email}
                     onChange={(e) => { setEmail(e.target.value); setErrorMessage(''); }}

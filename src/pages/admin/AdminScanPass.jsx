@@ -5,20 +5,22 @@ import {
   ShieldCheck, Clock, Trash2, Lock, Download 
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
-import { subscribeToBuses, updateBusHeadcount, incrementBusHeadcount } from '../../services/transit';
+import { subscribeToBuses, updateBusHeadcount, incrementBusHeadcount, logBoarding, removeBoardingEntry, clearBusBoardings } from '../../services/transit';
 import { getStudentProfile } from '../../services/students';
-import { logBoarding } from '../../services/transit';
 import { verifyTotp, syncServerClockOffset } from '../../utils/crypto';
-import { db, collection, doc, getDoc, getDocs, onSnapshot, setDoc, deleteDoc, writeBatch, serverTimestamp, tenantCollection, tenantDoc, getActiveTenantKey } from '../../config/firebase';
+import { exportBoardingsToCsv } from '../../utils/csv';
+import { db, doc, getDoc, onSnapshot, setDoc, serverTimestamp, tenantCollection, tenantDoc, getActiveTenantKey, isSameCampusTenant } from '../../config/firebase';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { Card, CardHeader, CardTitle, CardBody } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { ConfirmModal } from '../../components/ui/ConfirmModal';
 import { ValidateBusPassScanner } from '../../components/domain/ValidateBusPassScanner';
+import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useTenant } from '../../contexts/TenantContext';
 
 export function AdminScanPass() {
+  const { user, profile } = useAuth();
   const { tenantKey } = useTenant();
   const { showSuccess, showError, showWarning } = useToast();
   const [buses, setBuses] = useState([]);
@@ -272,15 +274,9 @@ export function AdminScanPass() {
       lastScannedPayloadRef.current = { text: '', time: 0 };
       lastWarningTimeRef.current = 0;
 
-      // 3. Batch-delete ALL boarding sub-documents for this bus (today's run)
+      // 3. Clear ALL boarding sub-documents and anti-passback locks for this bus
       try {
-        const boardingsColRef = tenantCollection(`buses/${selectedBus.id}/boardings`);
-        const snap = await getDocs(boardingsColRef);
-        if (!snap.empty) {
-          const batch = writeBatch(db);
-          snap.forEach((d) => batch.delete(d.ref));
-          await batch.commit();
-        }
+        await clearBusBoardings(selectedBus.id);
       } catch (cleanupErr) {
         console.warn('[AdminScanPass] Boarding cleanup notice:', cleanupErr);
       }
@@ -376,7 +372,7 @@ export function AdminScanPass() {
       // Strict campus tenant validation
       const activeTenant = (tenantKey || getActiveTenantKey() || 'default').toLowerCase();
       const tokenTenant = (tokenPayload?.tenantId || '').toLowerCase();
-      const isCrossCampus = Boolean(tokenTenant && tokenTenant !== activeTenant);
+      const isCrossCampus = Boolean(tokenTenant && !isSameCampusTenant(tokenTenant, activeTenant));
 
       if (isCrossCampus) {
         playTone('error');
@@ -628,13 +624,29 @@ export function AdminScanPass() {
   };
 
   const confirmRemoveLog = async () => {
-    if (!logToRemove) return;
+    if (!logToRemove || !selectedBus) return;
     setIsRemovingLog(true);
     try {
-      const bRef = tenantDoc(`buses/${selectedBusId}/boardings`, logToRemove.id);
-      await deleteDoc(bRef);
-      if (fastMode) await handleHeadcountChange(-1);
-      delete localScanLogs.current[logToRemove.studentId];
+      await removeBoardingEntry({
+        busId: selectedBusId,
+        boardingId: logToRemove.id,
+        studentId: logToRemove.studentId || '',
+        studentEmail: logToRemove.studentEmail || '',
+        dateStr: logToRemove.date || new Date().toISOString().split('T')[0],
+        decrementHeadcount: fastMode && currentCount > 0,
+        maxCapacity: capacity
+      });
+      if (logToRemove.studentId) {
+        const sId = String(logToRemove.studentId);
+        delete localScanLogs.current[sId];
+        delete localScanLogs.current[sId.replace(/[/.]/g, '_')];
+      }
+      if (logToRemove.studentEmail) {
+        const em = String(logToRemove.studentEmail).toLowerCase().trim();
+        delete localScanLogs.current[em];
+        delete localScanLogs.current[em.replace(/[/.]/g, '_')];
+      }
+      lastScannedPayloadRef.current = { text: '', time: 0 };
       showSuccess("Boarding removed and headcount updated.");
       setLogToRemove(null);
     } catch (err) {
@@ -645,55 +657,12 @@ export function AdminScanPass() {
   };
 
   const handleExportCsv = () => {
-    if (boardingLog.length === 0) {
+    const exportedCount = exportBoardingsToCsv(boardingLog, selectedBus);
+    if (!exportedCount) {
       showError("No recent boarding records available to export.");
       return;
     }
-
-    const busNum = selectedBus?.number || 'Bus';
-    const dateStr = new Date().toISOString().split('T')[0];
-
-    const headers = [
-      'Student ID',
-      'Passenger Name',
-      'Email',
-      'Bus Number',
-      'Route Name',
-      'Check-In Date',
-      'Check-In Time',
-      'Verification Method'
-    ];
-
-    const rows = boardingLog.map((log) => {
-      const timeStr = log.time instanceof Date && !isNaN(log.time)
-        ? log.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-        : '—';
-      const dateVal = log.date || (log.time instanceof Date && !isNaN(log.time) ? log.time.toISOString().split('T')[0] : dateStr);
-
-      return [
-        `"${String(log.studentId || '').replace(/"/g, '""')}"`,
-        `"${String(log.studentName || 'Student').replace(/"/g, '""')}"`,
-        `"${String(log.studentEmail || '').replace(/"/g, '""')}"`,
-        `"${String(log.busNumber || selectedBus?.number || '').replace(/"/g, '""')}"`,
-        `"${String(log.routeName || selectedBus?.route || 'Campus Route').replace(/"/g, '""')}"`,
-        `"${dateVal}"`,
-        `"${timeStr}"`,
-        `"${String(log.method || 'Scanner').replace(/"/g, '""')}"`
-      ].join(',');
-    });
-
-    const csvContent = `${headers.join(',')}\n${rows.join('\n')}\n`;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `cambus_recent_boardings_bus_${busNum}_${dateStr}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    showSuccess(`Exported ${boardingLog.length} boarding records to CSV`);
+    showSuccess(`Exported ${exportedCount} boarding records to CSV`);
   };
 
   return (

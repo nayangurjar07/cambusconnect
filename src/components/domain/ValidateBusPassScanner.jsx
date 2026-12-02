@@ -13,8 +13,7 @@ import {
   getActiveTenantKey,
   tenantCollection,
   tenantDoc,
-  PRIMARY_TENANT_SLUG,
-  isDedicatedCampusFirebaseActive
+  isSameCampusTenant
 } from '../../config/firebase';
 import { incrementBusHeadcount, logBoarding } from '../../services/transit';
 import { verifyTotp } from '../../utils/crypto';
@@ -173,14 +172,7 @@ export function ValidateBusPassScanner({
 
       const activeTenant = getActiveTenantKey();
       const tokenTenant = String(tokenPayload?.tenantId || '').toLowerCase().trim();
-      const sameCampus = (a, b) => {
-        if (!a || a === b) return true;
-        if (!isDedicatedCampusFirebaseActive()) {
-          return ['default', PRIMARY_TENANT_SLUG].includes(a) && ['default', PRIMARY_TENANT_SLUG].includes(b);
-        }
-        return false;
-      };
-      if (tokenTenant && !sameCampus(tokenTenant, activeTenant)) {
+      if (tokenTenant && !isSameCampusTenant(tokenTenant, activeTenant)) {
         setScanResult({
           valid: false,
           status: 'WRONG CAMPUS',
@@ -200,7 +192,7 @@ export function ValidateBusPassScanner({
       } else {
         const directDoc = await getDoc(doc(db, 'users', lookupKey.toLowerCase()));
         const directTenant = String(directDoc.data()?.tenantId || 'default').toLowerCase();
-        if (directDoc.exists() && sameCampus(directTenant, activeTenant)) {
+        if (directDoc.exists() && isSameCampusTenant(directTenant, activeTenant)) {
           studentData = { id: directDoc.id, ...directDoc.data() };
         } else {
           // 2. Fallback query by collegeId or enrollment within tenant

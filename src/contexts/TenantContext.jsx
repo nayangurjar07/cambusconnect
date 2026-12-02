@@ -19,7 +19,6 @@ import {
   subscribeToTenantConfig,
   subscribeToAllTenants
 } from '../services/tenants';
-import { applyBrandThemeColor } from '../utils/theme';
 
 const TenantContext = createContext(null);
 
@@ -198,17 +197,6 @@ export function TenantProvider({ children }) {
     setTenantKey(clean);
     return clean;
   }, []);
-
-  // Apply dynamic CSS brand color variables & document title
-  useEffect(() => {
-    const primaryHex = tenant?.branding?.colors?.primary || DEFAULT_SAAS_BRANDING.colors.primary;
-    applyBrandThemeColor(primaryHex);
-    if (tenant?.branding?.shortName && tenantKey !== 'default') {
-      document.title = `${tenant.branding.shortName} · Cambus Connect`;
-    } else {
-      document.title = 'Cambus Connect — Intelligent Campus Transit Platform';
-    }
-  }, [tenant, tenantKey]);
 
   const tenantStatus = (tenant?.status || 'active').toLowerCase();
 

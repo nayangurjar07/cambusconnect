@@ -14,7 +14,9 @@ import {
   Sparkles,
   Upload,
   ArrowLeft,
-  Users
+  Users,
+  Download,
+  Trash2
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { useAuth } from '../../contexts/AuthContext';
@@ -24,11 +26,14 @@ import {
   subscribeToBuses,
   updateBusHeadcount,
   incrementBusHeadcount,
-  logBoarding
+  logBoarding,
+  removeBoardingEntry,
+  clearBusBoardings
 } from '../../services/transit';
 import { getStudentProfile } from '../../services/students';
 import { verifyTotp, syncServerClockOffset } from '../../utils/crypto';
-import { db, collection, doc, getDoc, getDocs, onSnapshot, setDoc, writeBatch, serverTimestamp, tenantCollection, tenantDoc, getActiveTenantKey } from '../../config/firebase';
+import { exportBoardingsToCsv } from '../../utils/csv';
+import { getDoc, onSnapshot, setDoc, serverTimestamp, tenantCollection, tenantDoc, getActiveTenantKey, isSameCampusTenant } from '../../config/firebase';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { Card, CardHeader, CardTitle, CardBody } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -80,6 +85,8 @@ export function DriverScanPass() {
   const [boardingLog, setBoardingLog] = useState([]);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
+  const [logToRemove, setLogToRemove] = useState(null);
+  const [isRemovingLog, setIsRemovingLog] = useState(false);
 
   const html5QrScannerRef = useRef(null);
   const localScanLogs = useRef({});
@@ -124,21 +131,25 @@ export function DriverScanPass() {
     const unsub = subscribeToBuses((list) => {
       setBuses(list);
       if (!selectedBusId && list.length > 0) {
-        const userEmail = user?.email?.toLowerCase().trim();
+        const userEmail = (profile?.email || user?.email || '').toLowerCase().trim();
         const assigned = list.find(
           (b) =>
-            String(b.number) === String(user?.assignedBus) ||
-            b.id === user?.assignedBusId ||
-            b.primaryDriver?.email === userEmail ||
-            b.secondaryDriver?.email === userEmail ||
-            b.primaryConductor?.email === userEmail ||
-            b.secondaryConductor?.email === userEmail
+            (b.driverEmail && b.driverEmail.toLowerCase() === userEmail) ||
+            (Array.isArray(b.driverEmails) && b.driverEmails.some((e) => e.toLowerCase() === userEmail)) ||
+            (b.conductorEmail && b.conductorEmail.toLowerCase() === userEmail) ||
+            (Array.isArray(b.conductorEmails) && b.conductorEmails.some((e) => e.toLowerCase() === userEmail)) ||
+            b.primaryDriver?.email?.toLowerCase() === userEmail ||
+            b.secondaryDriver?.email?.toLowerCase() === userEmail ||
+            b.primaryConductor?.email?.toLowerCase() === userEmail ||
+            b.secondaryConductor?.email?.toLowerCase() === userEmail ||
+            String(b.number) === String(profile?.assignedBusNumber || user?.assignedBus) ||
+            b.id === (profile?.assignedBusId || user?.assignedBusId)
         );
         setSelectedBusId(assigned ? assigned.id : list[0].id);
       }
     });
     return () => unsub();
-  }, [user, selectedBusId]);
+  }, [user, profile, selectedBusId]);
 
   const selectedBus = buses.find((b) => b.id === selectedBusId) || buses[0];
   const capacity = Number(selectedBus?.capacity) || 45;
@@ -318,15 +329,9 @@ export function DriverScanPass() {
       lastScannedPayloadRef.current = { text: '', time: 0 };
       lastWarningTimeRef.current = 0;
 
-      // 3. Batch-delete ALL boarding sub-documents for this bus
+      // 3. Clear ALL boarding sub-documents and anti-passback locks for this bus
       try {
-        const boardingsColRef = tenantCollection(`buses/${selectedBus.id}/boardings`);
-        const snap = await getDocs(boardingsColRef);
-        if (!snap.empty) {
-          const batch = writeBatch(db);
-          snap.forEach((d) => batch.delete(d.ref));
-          await batch.commit();
-        }
+        await clearBusBoardings(selectedBus.id);
       } catch (cleanupErr) {
         console.warn('[DriverScanPass] Boarding cleanup notice:', cleanupErr);
       }
@@ -338,6 +343,58 @@ export function DriverScanPass() {
     } finally {
       setIsResetting(false);
     }
+  };
+
+  const handleRemoveLog = (logItem) => {
+    setLogToRemove(logItem);
+  };
+
+  const confirmRemoveLog = async () => {
+    if (!logToRemove || !selectedBus) return;
+    setIsRemovingLog(true);
+    try {
+      await removeBoardingEntry({
+        busId: selectedBus.id,
+        boardingId: logToRemove.id,
+        studentId: logToRemove.studentId || '',
+        studentEmail: logToRemove.studentEmail || '',
+        dateStr: logToRemove.date || new Date().toISOString().split('T')[0],
+        decrementHeadcount: fastMode && currentCount > 0,
+        maxCapacity: capacity
+      });
+
+      const sId = logToRemove.studentId ? String(logToRemove.studentId) : '';
+      if (sId) {
+        delete localScanLogs.current[sId];
+        delete localScanLogs.current[sId.replace(/[/.]/g, '_')];
+      }
+      if (logToRemove.studentEmail) {
+        const em = String(logToRemove.studentEmail).toLowerCase().trim();
+        delete localScanLogs.current[em];
+        delete localScanLogs.current[em.replace(/[/.]/g, '_')];
+      }
+      lastScannedPayloadRef.current = { text: '', time: 0 };
+
+      showSuccess(
+        fastMode && currentCount > 0
+          ? `Removed ${logToRemove.studentName || 'student'} from list and updated headcount`
+          : `Removed ${logToRemove.studentName || 'student'} from boarding list`
+      );
+      setLogToRemove(null);
+    } catch (err) {
+      showError('Could not remove boarding entry: ' + err.message);
+    } finally {
+      setIsRemovingLog(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const exportedCount = exportBoardingsToCsv(boardingLog, selectedBus);
+    if (!exportedCount) {
+      showError('No scanned boarding records available to export.');
+      return;
+    }
+    showSuccess(`Exported ${exportedCount} scanned student record${exportedCount === 1 ? '' : 's'} to CSV`);
   };
 
 
@@ -412,7 +469,7 @@ export function DriverScanPass() {
       // Strict Campus / Tenant Check
       const activeTenant = (tenantKey || getActiveTenantKey() || 'default').toLowerCase();
       const tokenTenant = (tokenPayload?.tenantId || '').toLowerCase();
-      const isCrossCampus = Boolean(tokenTenant && tokenTenant !== activeTenant);
+      const isCrossCampus = Boolean(tokenTenant && !isSameCampusTenant(tokenTenant, activeTenant));
 
       if (isCrossCampus) {
         playTone('error');
@@ -908,12 +965,22 @@ export function DriverScanPass() {
           </Card>
 
           <Card>
-            <CardHeader>
-              <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-slate-500" />
+            <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="w-4 h-4 text-slate-500 shrink-0" />
                 <CardTitle>Today's Boardings</CardTitle>
+                <Badge variant="neutral">{boardingLog.length} recorded</Badge>
               </div>
-              <Badge variant="neutral">{boardingLog.length} recorded</Badge>
+              <Button
+                variant="outline"
+                size="sm"
+                icon={Download}
+                onClick={handleExportCsv}
+                disabled={boardingLog.length === 0}
+                className="text-xs font-semibold gap-1.5 shrink-0"
+              >
+                Export CSV
+              </Button>
             </CardHeader>
             <CardBody className="p-0">
               {boardingLog.length === 0 ? (
@@ -921,18 +988,31 @@ export function DriverScanPass() {
                   No boardings on Bus #{selectedBus?.number || '—'} today.
                 </div>
               ) : (
-                <div className="max-h-[280px] overflow-y-auto divide-y divide-slate-100 text-xs">
-                  {boardingLog.slice(0, 15).map((log) => (
-                    <div key={log.id} className="p-3 flex items-center justify-between hover:bg-slate-50/80 transition-colors">
-                      <div>
-                        <p className="font-bold text-slate-900">{log.studentName || 'Student'}</p>
-                        <p className="text-[11px] text-slate-500 tabular-nums">{log.studentId}</p>
+                <div className="max-h-[340px] overflow-y-auto divide-y divide-slate-100 text-xs">
+                  {boardingLog.map((log) => (
+                    <div key={log.id} className="p-3 flex items-center justify-between gap-2.5 hover:bg-slate-50/80 transition-colors">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-slate-900 truncate">{log.studentName || 'Student'}</p>
+                        <p className="text-[11px] text-slate-500 tabular-nums truncate">
+                          {log.studentId} {log.method ? `· ${log.method}` : ''}
+                        </p>
                       </div>
-                      <div className="text-right">
-                        <span className="text-[11px] font-semibold text-slate-600 block tabular-nums">
-                          {log.time ? log.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
-                        </span>
-                        <span className="text-[10px] text-emerald-600 font-medium">Boarded</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right">
+                          <span className="text-[11px] font-semibold text-slate-600 block tabular-nums">
+                            {log.time ? log.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                          </span>
+                          <span className="text-[10px] text-emerald-600 font-medium">Boarded</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLog(log)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer touch-manipulation"
+                          title={`Remove ${log.studentName || 'student'} from boarding list`}
+                          aria-label={`Remove ${log.studentName || 'student'}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -952,6 +1032,20 @@ export function DriverScanPass() {
         title="Reset Passenger Count"
         message={`Reset the passenger count for Bus #${selectedBus?.number} to 0? This will also clear today's boarding list so all passes can be scanned fresh.`}
         confirmText="Reset to 0"
+        variant="danger"
+      />
+
+      {/* Remove Individual Scanned Student Confirmation */}
+      <ConfirmModal
+        isOpen={Boolean(logToRemove)}
+        onClose={() => setLogToRemove(null)}
+        onConfirm={confirmRemoveLog}
+        isLoading={isRemovingLog}
+        title="Remove Student from List"
+        message={`Remove ${logToRemove?.studentName || 'this student'} from today's boarding list? ${
+          fastMode && currentCount > 0 ? 'Headcount will also decrease by 1 and the pass can be scanned again.' : 'The pass can be scanned again if removed by mistake.'
+        }`}
+        confirmText="Remove Student"
         variant="danger"
       />
     </div>

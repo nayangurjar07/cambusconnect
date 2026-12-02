@@ -1,6 +1,7 @@
 // src/services/transit.js
 import {
   auth,
+  db,
   getDocs,
   getDoc,
   setDoc,
@@ -12,6 +13,7 @@ import {
   where,
   serverTimestamp,
   runTransaction,
+  writeBatch,
   getCountFromServer,
   getActiveTenantKey,
   tenantCollection,
@@ -188,7 +190,8 @@ export async function updateBusStatus(busId, status) {
 }
 
 export async function updateBusHeadcount(busId, newHeadcount, maxCapacity = null) {
-  const busRef = tenantDoc('buses', busId);
+  const tenantId = getActiveTenantKey();
+  const busRef = tenantDoc('buses', busId, tenantId);
   let effectiveCapacity = maxCapacity;
 
   if (effectiveCapacity === null || effectiveCapacity === undefined) {
@@ -200,37 +203,125 @@ export async function updateBusHeadcount(busId, newHeadcount, maxCapacity = null
     }
   }
 
-  const boundedHeadcount = Math.min(effectiveCapacity, Math.max(0, newHeadcount));
+  const boundedHeadcount = Math.min(effectiveCapacity, Math.max(0, Number(newHeadcount) || 0));
   await updateDoc(busRef, {
     headcount: boundedHeadcount,
     updatedAt: serverTimestamp()
   });
+  busCache.delete(`${tenantId}_${busId}`);
   return boundedHeadcount;
 }
 
 export async function incrementBusHeadcount(busId, delta, maxCapacity = null) {
-  const busRef = tenantDoc('buses', busId);
-  
-  return await runTransaction(db, async (transaction) => {
+  if (!busId) throw new Error('No bus selected.');
+  const tenantId = getActiveTenantKey();
+  const busRef = tenantDoc('buses', busId, tenantId);
+  const firestoreDb = busRef?.firestore || db;
+  if (!firestoreDb) {
+    throw new Error('Database instance is not available.');
+  }
+
+  const updated = await runTransaction(firestoreDb, async (transaction) => {
     const snap = await transaction.get(busRef);
     if (!snap.exists()) {
       throw new Error("Bus does not exist.");
     }
-    
+
     const data = snap.data();
     const currentHeadcount = Number(data.headcount) || 0;
-    const effectiveCapacity = maxCapacity !== null ? maxCapacity : (Number(data.capacity) || 45);
-    
-    let newHeadcount = currentHeadcount + delta;
+    const effectiveCapacity =
+      maxCapacity !== null && maxCapacity !== undefined ? Number(maxCapacity) || 45 : (Number(data.capacity) || 45);
+
+    let newHeadcount = currentHeadcount + Number(delta || 0);
     newHeadcount = Math.min(effectiveCapacity, Math.max(0, newHeadcount));
-    
+
     transaction.update(busRef, {
       headcount: newHeadcount,
       updatedAt: serverTimestamp()
     });
-    
+
     return newHeadcount;
   });
+
+  busCache.delete(`${tenantId}_${busId}`);
+  return updated;
+}
+
+/**
+ * Removes a single scanned boarding record from the bus ledger, clears its shift
+ * anti-passback lock so the student can re-scan if removed by mistake, and
+ * optionally decrements the bus headcount atomically.
+ */
+export async function removeBoardingEntry({
+  busId,
+  boardingId,
+  studentId = '',
+  studentEmail = '',
+  dateStr = null,
+  decrementHeadcount = false,
+  maxCapacity = null
+}) {
+  if (!busId || !boardingId) {
+    throw new Error('Bus ID and boarding entry ID are required.');
+  }
+
+  const bRef = tenantDoc(`buses/${busId}/boardings`, boardingId);
+  await deleteDoc(bRef);
+
+  const effectiveDate = dateStr || new Date().toISOString().split('T')[0];
+  const keysToUnlock = new Set();
+  if (studentId) keysToUnlock.add(String(studentId).replace(/[/.]/g, '_'));
+  if (studentEmail) {
+    const cleanEmail = String(studentEmail).toLowerCase().trim();
+    keysToUnlock.add(cleanEmail.replace(/[/.]/g, '_'));
+  }
+
+  await Promise.all(
+    Array.from(keysToUnlock).map((k) =>
+      deleteDoc(tenantDoc('boarding_logs', `${effectiveDate}_shift_1_${k}`)).catch(() => {})
+    )
+  );
+
+  let nextHeadcount = null;
+  if (decrementHeadcount) {
+    nextHeadcount = await incrementBusHeadcount(busId, -1, maxCapacity);
+  }
+  return { nextHeadcount };
+}
+
+/**
+ * Clears all boarding sub-documents on a bus and their associated shift anti-passback
+ * lock entries so passes can be scanned fresh on the next run.
+ */
+export async function clearBusBoardings(busId) {
+  if (!busId) return;
+  const boardingsColRef = tenantCollection(`buses/${busId}/boardings`);
+  const firestoreDb = boardingsColRef?.firestore || db;
+  if (!firestoreDb) return;
+
+  const snap = await getDocs(boardingsColRef);
+  if (snap.empty) return;
+
+  const batch = writeBatch(firestoreDb);
+  const lockRefs = [];
+  const todayStr = new Date().toISOString().split('T')[0];
+
+  snap.forEach((d) => {
+    batch.delete(d.ref);
+    const data = d.data() || {};
+    const dStr = data.date || todayStr;
+    if (data.studentId) {
+      const k = String(data.studentId).replace(/[/.]/g, '_');
+      lockRefs.push(tenantDoc('boarding_logs', `${dStr}_shift_1_${k}`));
+    }
+    if (data.studentEmail) {
+      const k = String(data.studentEmail).toLowerCase().trim().replace(/[/.]/g, '_');
+      lockRefs.push(tenantDoc('boarding_logs', `${dStr}_shift_1_${k}`));
+    }
+  });
+
+  await batch.commit();
+  await Promise.all(lockRefs.map((ref) => deleteDoc(ref).catch(() => {})));
 }
 
 export async function updateBusLocation(busId, lat, lng, speed = 25) {
