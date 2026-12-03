@@ -7,6 +7,7 @@ const { pathToFileURL } = require('url');
 const PORT = process.env.PORT || 3000;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 180;
+const MAX_BODY_BYTES = 64 * 1024; // 64KB cap
 const rateLimitBuckets = new Map();
 
 const DIST_DIR = path.join(__dirname, 'dist');
@@ -29,6 +30,17 @@ const MIME_TYPES = {
   '.xml': 'application/xml; charset=utf-8'
 };
 
+function evictExpiredBuckets(now = Date.now()) {
+  for (const [k, b] of rateLimitBuckets.entries()) {
+    if (now >= b.resetAt) rateLimitBuckets.delete(k);
+  }
+}
+
+const cleanupInterval = setInterval(() => evictExpiredBuckets(), RATE_LIMIT_WINDOW_MS);
+if (typeof cleanupInterval.unref === 'function') {
+  cleanupInterval.unref();
+}
+
 function setSecurityHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -46,9 +58,7 @@ function applyRateLimit(req, res) {
   const now = Date.now();
 
   if (rateLimitBuckets.size > 5000) {
-    for (const [k, b] of rateLimitBuckets.entries()) {
-      if (now >= b.resetAt) rateLimitBuckets.delete(k);
-    }
+    evictExpiredBuckets(now);
   }
 
   let bucket = rateLimitBuckets.get(key);
@@ -95,50 +105,60 @@ const server = http.createServer((req, res) => {
   // API endpoint router
   if (parsedUrl.pathname.startsWith('/api/')) {
     const apiDir = path.resolve(__dirname, 'api');
-    const rawApiName = parsedUrl.pathname.replace(/^\/api\//, '').replace(/\.js$/, '');
-    if (!/^[a-zA-Z0-9-]+$/.test(rawApiName)) {
+    const safeApiName = parsedUrl.pathname.replace(/^\/api\//, '').replace(/\.js$/, '');
+    if (!/^[a-zA-Z0-9-]+$/.test(safeApiName)) {
       res.statusCode = 404;
-      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({ error: 'API route not found' }));
       return;
     }
 
-    const apiFilePath = path.join(apiDir, `${rawApiName}.js`);
+    const apiFilePath = path.join(apiDir, `${safeApiName}.js`);
     if (!apiFilePath.startsWith(apiDir + path.sep) || !fs.existsSync(apiFilePath)) {
       res.statusCode = 404;
-      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({ error: 'API route not found' }));
       return;
     }
 
     req.query = Object.fromEntries(parsedUrl.searchParams.entries());
     res.status = function (code) {
-      this.statusCode = code;
+      if (!this.headersSent) {
+        this.statusCode = code;
+      }
       return this;
     };
     res.json = function (data) {
-      this.setHeader('Content-Type', 'application/json; charset=utf-8');
+      if (!this.headersSent) {
+        this.setHeader('Content-Type', 'application/json; charset=utf-8');
+      }
       this.end(JSON.stringify(data));
       return this;
     };
 
     let bodySize = 0;
     let bodyData = '';
-    const MAX_BODY_BYTES = 1024 * 1024; // 1MB cap
+    let tooLarge = false;
 
     req.on('data', (chunk) => {
+      if (tooLarge) return;
       bodySize += chunk.length;
       if (bodySize > MAX_BODY_BYTES) {
-        res.statusCode = 413;
-        res.end(JSON.stringify({ error: 'Payload too large' }));
-        req.destroy();
+        tooLarge = true;
+        res.status(413);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Connection', 'close');
+        res.end(JSON.stringify({ error: 'Payload Too Large' }), () => {
+          req.destroy();
+        });
+        req.pause();
         return;
       }
       bodyData += chunk;
     });
 
     req.on('end', async () => {
-      if (res.writableEnded) return;
+      if (tooLarge || res.writableEnded) return;
       if (bodyData) {
         try {
           req.body = JSON.parse(bodyData);
@@ -157,10 +177,10 @@ const server = http.createServer((req, res) => {
         if (typeof handler === 'function') {
           await handler(req, res);
         } else {
-          res.status(500).json({ error: `Invalid API handler for ${rawApiName}` });
+          res.status(500).json({ error: `Invalid API handler for ${safeApiName}` });
         }
       } catch (apiError) {
-        console.error(`[API Error] ${rawApiName}:`, apiError);
+        console.error(`[API Error] ${safeApiName}:`, apiError);
         if (!res.headersSent) {
           res.status(500).json({ error: 'Internal server error' });
         }
@@ -217,7 +237,7 @@ const server = http.createServer((req, res) => {
 
   const serveRoot = USE_DIST ? DIST_DIR : path.join(__dirname, 'public');
   const relativeTarget = safePath === '/' ? 'index.html' : safePath.replace(/^\/+/, '');
-  let targetPath = path.resolve(serveRoot, relativeTarget);
+  const targetPath = path.resolve(serveRoot, relativeTarget);
 
   if (!targetPath.startsWith(serveRoot + path.sep) && targetPath !== path.join(serveRoot, 'index.html')) {
     res.statusCode = 403;
@@ -225,24 +245,33 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  function sendFile(filePath, statusCode = 200) {
+  function sendFile(filePath, statusCode = 200, requestPath = safePath) {
     const ext = path.extname(filePath).toLowerCase();
+    const isHashedAsset = requestPath.startsWith('/assets/') && ext !== '.html';
+    const isHtml = ext === '.html' || path.basename(filePath).toLowerCase() === 'index.html';
+
     res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream');
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    if (isHashedAsset) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else if (isHtml) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+    }
+
     res.statusCode = statusCode;
     fs.createReadStream(filePath).pipe(res);
   }
 
   fs.stat(targetPath, (err, stats) => {
     if (!err && stats.isFile()) {
-      sendFile(targetPath);
+      sendFile(targetPath, 200, safePath);
       return;
     }
 
-    // SPA fallback to built index.html (or root index.html if public/index.html absent)
     const distIndex = path.join(DIST_DIR, 'index.html');
     if (fs.existsSync(distIndex)) {
-      sendFile(distIndex);
+      sendFile(distIndex, 200, '/index.html');
     } else {
       res.statusCode = 503;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');

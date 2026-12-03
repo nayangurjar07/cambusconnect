@@ -23,8 +23,14 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sanitizeTenantSlug,
-  PRIMARY_TENANT_SLUG
+  PRIMARY_TENANT_SLUG,
+  getActiveTenantKey
 } from '../config/firebase';
+import {
+  bumpTenantConfigVersion,
+  DEFAULT_LEAFLET_TILE_URL,
+  resolveMapProvider
+} from '../utils/configVersionCache';
 
 function requireOwnerDb() {
   if (!isOwnerFirebaseConfigured || !ownerDb) {
@@ -209,6 +215,28 @@ export async function getTenantConfig(slug) {
   return null;
 }
 
+export async function resolveTenantByCustomDomain(hostname) {
+  const cleanHost = String(hostname || '').trim().toLowerCase();
+  if (!cleanHost || !isOwnerFirebaseConfigured || !ownerDb) return null;
+  try {
+    const q1 = query(collection(ownerDb, 'tenants'), where('customDomain', '==', cleanHost));
+    const snap1 = await getDocs(q1);
+    if (!snap1.empty) {
+      const d = snap1.docs[0];
+      return { id: d.id, ...d.data() };
+    }
+    const q2 = query(collection(ownerDb, 'tenants'), where('customDomains', 'array-contains', cleanHost));
+    const snap2 = await getDocs(q2);
+    if (!snap2.empty) {
+      const d = snap2.docs[0];
+      return { id: d.id, ...d.data() };
+    }
+  } catch {
+    // ignore public query failure when list rules restrict collection scan
+  }
+  return null;
+}
+
 export function subscribeToTenantConfig(slug, onUpdate, onError) {
   const cleanSlug = sanitizeTenantSlug(slug);
   if (!cleanSlug) {
@@ -347,7 +375,7 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
     throw new Error('Dedicated Firebase details (API Key, Auth Domain, Project ID, App ID) are required for each new institute.');
   }
   if (isSameAsExistingCampusFirebase(campusFirebaseConfig)) {
-    throw new Error('Cannot reuse the existing IIST or Owner Firebase project. Provide a separate Firebase project for this institute.');
+    throw new Error('Cannot reuse the primary default or Owner Firebase project. Provide a separate Firebase project for this institute.');
   }
   if (!adminName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) {
     throw new Error('Valid initial Campus Admin name and email are required.');
@@ -445,6 +473,9 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
     shortName,
     emailDomains: domainsList,
     customDomain: String(payload.customDomain || '').trim().toLowerCase(),
+    customDomains: String(payload.customDomain || '').trim()
+      ? [String(payload.customDomain).trim().toLowerCase()]
+      : [],
     status: 'active',
     firebaseConfig: campusFirebaseConfig,
     branding: {
@@ -539,7 +570,7 @@ export async function ensureExistingPrimaryTenantSynced(ownerEmail = '') {
   );
   const existingTargetDoc = snap.docs.find((d) => d.id === targetSlug);
 
-  // Migrate legacy 'default' placeholder record to canonical primary slug (e.g. 'iist')
+  // Migrate legacy 'default' placeholder record to canonical primary slug (e.g. from DEFAULT_TENANT_ID)
   if (existingMatchingDoc && existingMatchingDoc.id === 'default' && targetSlug !== 'default' && !existingTargetDoc) {
     const oldData = existingMatchingDoc.data() || {};
     const isStalePlaceholderName = !oldData.name || oldData.name === defaultCampusFirebaseConfig.projectId;
@@ -758,6 +789,11 @@ export async function updateTenantConfig(slug, updates) {
     ...(emailDomains.length > 0 ? { emailDomains } : {}),
     ...(nextFb && isValidCampusFirebaseConfig(nextFb) ? { firebaseConfig: nextFb } : {}),
     customDomain: String(updates.customDomain || '').trim().toLowerCase(),
+    customDomains: Array.isArray(updates.customDomains)
+      ? updates.customDomains.map((d) => String(d || '').trim().toLowerCase()).filter(Boolean)
+      : (String(updates.customDomain || '').trim()
+          ? [String(updates.customDomain).trim().toLowerCase()]
+          : []),
     branding: {
       name: cleanName || cleanSlug,
       shortName: cleanShortName || cleanSlug.toUpperCase(),
@@ -772,6 +808,8 @@ export async function updateTenantConfig(slug, updates) {
     brandingUpdatedAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
+
+  await bumpTenantConfigVersion(cleanSlug);
 }
 
 export async function updateTenantStatus(slug, status) {
@@ -800,10 +838,29 @@ export async function saveTenantSettings(tenantSlug, payload) {
       text: '#0f172a'
     }
   };
+  const mapProvider = resolveMapProvider(payload.mapProvider);
+  const tileUrl = String(payload.tileUrl || '').trim() || DEFAULT_LEAFLET_TILE_URL;
+  const parsedLat = Number(payload.mapLat ?? payload.mapCenter?.lat);
+  const parsedLng = Number(payload.mapLng ?? payload.mapCenter?.lng);
+  const hasValidCenter =
+    Number.isFinite(parsedLat) &&
+    Number.isFinite(parsedLng) &&
+    !(parsedLat === 0 && parsedLng === 0) &&
+    parsedLat >= -90 &&
+    parsedLat <= 90 &&
+    parsedLng >= -180 &&
+    parsedLng <= 180;
+  const mapCenter = hasValidCenter ? { lat: parsedLat, lng: parsedLng } : null;
+  const rawZoom = Number(payload.defaultZoom);
+  const defaultZoom = Number.isFinite(rawZoom) ? Math.min(19, Math.max(1, Math.round(rawZoom))) : 13;
+
   const settings = {
     telemetryIntervalSec: Math.max(1, Math.min(300, Number(payload.telemetryIntervalSec) || 5)),
     passLockoutMinutes: Math.max(1, Math.min(1440, Number(payload.passLockoutMinutes) || 240)),
-    autoVerifyBoardings: Boolean(payload.autoVerifyBoardings)
+    autoVerifyBoardings: Boolean(payload.autoVerifyBoardings),
+    mapProvider,
+    tileUrl,
+    defaultZoom
   };
 
   // Persist to the active campus Firebase's settings/campusProfile (single campus source of truth)
@@ -816,6 +873,10 @@ export async function saveTenantSettings(tenantSlug, payload) {
       shortName: branding.shortName,
       branding,
       settings,
+      mapProvider,
+      tileUrl,
+      defaultZoom,
+      ...(mapCenter ? { mapCenter, campusCenter: mapCenter } : {}),
       brandingUpdatedAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     },
@@ -830,11 +891,19 @@ export async function saveTenantSettings(tenantSlug, payload) {
       ...(branding.shortName ? { shortName: branding.shortName } : {}),
       branding,
       settings,
+      mapProvider,
+      tileUrl,
+      defaultZoom,
+      ...(mapCenter ? { mapCenter, campusCenter: mapCenter } : {}),
       brandingUpdatedAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     }).catch(() => {});
   }
+
+  await bumpTenantConfigVersion(cleanSlug);
 }
+
+export { bumpTenantConfigVersion };
 
 export function subscribeToTenantAdmins(tenantSlug, onUpdate, onError) {
   if (!isOwnerFirebaseConfigured || !ownerDb) {

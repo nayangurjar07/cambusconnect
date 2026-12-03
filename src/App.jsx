@@ -141,6 +141,7 @@ export function App() {
               <Route path="/student" element={<AppShell allowedRole="student" />}>
                 <Route index element={<Navigate to="/student/home" replace />} />
                 <Route path="home" element={<StudentDashboard />} />
+                <Route path="dashboard" element={<Navigate to="/student/home" replace />} />
                 <Route path="track" element={<StudentTrack />} />
                 <Route path="bus-pass" element={<StudentBusPass />} />
                 <Route path="search" element={<StudentSearch />} />

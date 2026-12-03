@@ -2,6 +2,9 @@
 import {
   auth,
   db,
+  rtdb,
+  rtdbRef,
+  rtdbOnValue,
   getDocs,
   getDoc,
   setDoc,
@@ -16,16 +19,23 @@ import {
   writeBatch,
   getCountFromServer,
   getActiveTenantKey,
+  isDedicatedCampusFirebaseActive,
+  PRIMARY_TENANT_SLUG,
   tenantCollection,
   tenantDoc
 } from '../config/firebase';
+import {
+  bumpTenantConfigVersion,
+  subscribeToConfigVersion,
+  syncVersionedLocalCache
+} from '../utils/configVersionCache';
 
 // ==========================================
 // CLIENT-SIDE THROTTLE STATE FOR FIREBASE WRITES
 // ==========================================
 const driverFirestoreSyncState = new Map(); // busId -> { lastSyncAt, lat, lng, activeWatchers, recommendedIntervalMs }
 
-function calculateDisplacementMeters(lat1, lng1, lat2, lng2) {
+export function calculateDistanceMeters(lat1, lng1, lat2, lng2) {
   if (lat1 == null || lng1 == null || lat2 == null || lng2 == null) return Infinity;
   const R = 6371e3;
   const toRad = (d) => (d * Math.PI) / 180;
@@ -35,6 +45,10 @@ function calculateDisplacementMeters(lat1, lng1, lat2, lng2) {
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function calculateDisplacementMeters(lat1, lng1, lat2, lng2) {
+  return calculateDistanceMeters(lat1, lng1, lat2, lng2);
 }
 
 // ==========================================
@@ -361,6 +375,175 @@ export async function pollCachedBusLocation(busId, watch = true) {
   } catch (err) {
     return null;
   }
+}
+
+export async function pollAllCachedBusLocations() {
+  try {
+    const currentUser = auth?.currentUser;
+    if (!currentUser) return null;
+    const token = await currentUser.getIdToken();
+    const tenantKey = getActiveTenantKey();
+    const res = await fetch(
+      `/api/bus-location?all=true&tenant=${encodeURIComponent(tenantKey)}`,
+      {
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data?.buses && typeof data.buses === 'object' ? data.buses : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getRtdbLocationPath(busId = '') {
+  const key = getActiveTenantKey();
+  const usesRootPath =
+    !key ||
+    key === 'default' ||
+    key === PRIMARY_TENANT_SLUG ||
+    isDedicatedCampusFirebaseActive();
+  const basePath = usesRootPath ? 'live_locations' : `tenants/${key}/live_locations`;
+  return busId ? `${basePath}/${busId}` : basePath;
+}
+
+/**
+ * subscribeToLiveBusRTDB
+ * Direct Firebase RTDB listener on `live_locations/${busId}` (zero Vercel API polling).
+ * Automatically pauses/detaches when the browser tab is hidden and re-attaches when visible.
+ */
+export function subscribeToLiveBusRTDB(busId, onUpdate, onError) {
+  if (!busId || !rtdb) {
+    if (onUpdate) onUpdate(null);
+    return () => {};
+  }
+
+  let disposed = false;
+  let activeUnsub = null;
+  const targetPath = getRtdbLocationPath(busId);
+
+  const detach = () => {
+    if (activeUnsub) {
+      try { activeUnsub(); } catch { /* ignore */ }
+      activeUnsub = null;
+    }
+  };
+
+  const attach = () => {
+    if (disposed || activeUnsub || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+      return;
+    }
+    try {
+      const dbRef = rtdbRef(rtdb, targetPath);
+      activeUnsub = rtdbOnValue(
+        dbRef,
+        (snap) => {
+          if (disposed) return;
+          if (!snap.exists()) {
+            onUpdate(null);
+            return;
+          }
+          const val = snap.val();
+          onUpdate(val ? { busId, ...val } : null);
+        },
+        (err) => {
+          if (onError) onError(err);
+        }
+      );
+    } catch (err) {
+      if (onError) onError(err);
+    }
+  };
+
+  const handleVisibility = () => {
+    if (document.visibilityState === 'hidden') {
+      detach();
+    } else {
+      attach();
+    }
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibility);
+  }
+  attach();
+
+  return () => {
+    disposed = true;
+    detach();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    }
+  };
+}
+
+/**
+ * subscribeToAllLiveBusesRTDB
+ * Direct Admin fleet RTDB listener on `live_locations` (replaces N+1 polling).
+ * Automatically detaches when tab is hidden and re-attaches on visibilitychange.
+ */
+export function subscribeToAllLiveBusesRTDB(onUpdate, onError) {
+  if (!rtdb) {
+    return () => {};
+  }
+
+  let disposed = false;
+  let activeUnsub = null;
+  const targetPath = getRtdbLocationPath('');
+
+  const detach = () => {
+    if (activeUnsub) {
+      try { activeUnsub(); } catch { /* ignore */ }
+      activeUnsub = null;
+    }
+  };
+
+  const attach = () => {
+    if (disposed || activeUnsub || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+      return;
+    }
+    try {
+      const dbRef = rtdbRef(rtdb, targetPath);
+      activeUnsub = rtdbOnValue(
+        dbRef,
+        (snap) => {
+          if (disposed) return;
+          const raw = snap.exists() ? snap.val() : {};
+          onUpdate(raw && typeof raw === 'object' ? raw : {});
+        },
+        (err) => {
+          if (onError) onError(err);
+        }
+      );
+    } catch (err) {
+      if (onError) onError(err);
+    }
+  };
+
+  const handleVisibility = () => {
+    if (document.visibilityState === 'hidden') {
+      detach();
+    } else {
+      attach();
+    }
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibility);
+  }
+  attach();
+
+  return () => {
+    disposed = true;
+    detach();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    }
+  };
 }
 
 /**
@@ -758,6 +941,141 @@ export function getBusesTrackingSummary(buses = [], staleThresholdSeconds = 110)
   };
 }
 
+export function findMatchingRouteForBus(bus, routes = []) {
+  if (!bus || !Array.isArray(routes) || routes.length === 0) return null;
+  const targetId = String(bus.routeId || '').trim();
+  const targetName = String(bus.route || '').trim().toLowerCase();
+  return (
+    routes.find((r) => (targetId && r.id === targetId) || (targetName && String(r.name || '').trim().toLowerCase() === targetName)) ||
+    null
+  );
+}
+
+export function getNearestRouteStop(bus, routesOrRoute = []) {
+  const rawLat = bus?.location?.lat;
+  const rawLng = bus?.location?.lng;
+  const lat = typeof rawLat === 'number' ? rawLat : parseFloat(rawLat);
+  const lng = typeof rawLng === 'number' ? rawLng : parseFloat(rawLng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+    return null;
+  }
+
+  const route = Array.isArray(routesOrRoute) ? findMatchingRouteForBus(bus, routesOrRoute) : routesOrRoute;
+  const candidateStops = Array.isArray(route?.stops) ? route.stops : [];
+
+  let nearest = null;
+  let minDist = Infinity;
+
+  for (const stop of candidateStops) {
+    const sLat = Number(stop?.lat ?? stop?.latitude);
+    const sLng = Number(stop?.lng ?? stop?.longitude ?? stop?.lon);
+    if (!Number.isFinite(sLat) || !Number.isFinite(sLng) || (sLat === 0 && sLng === 0)) continue;
+    const dist = calculateDistanceMeters(lat, lng, sLat, sLng);
+    if (dist < minDist) {
+      minDist = dist;
+      nearest = stop;
+    }
+  }
+
+  if (!nearest || !Number.isFinite(minDist)) {
+    return null;
+  }
+
+  const distLabel = minDist < 1000 ? `${Math.round(minDist)} m` : `${(minDist / 1000).toFixed(1)} km`;
+  return {
+    name: nearest.name || nearest.landmark || 'Route Stop',
+    landmark: nearest.landmark || '',
+    distanceMeters: minDist,
+    label: `Near ${nearest.name || nearest.landmark} (${distLabel})`
+  };
+}
+
+export function getFleetMotionState(bus, healthOverride = null) {
+  const health = healthOverride || getBusTrackingHealth(bus, 110);
+  const rawLat = bus?.location?.lat;
+  const rawLng = bus?.location?.lng;
+  const lat = typeof rawLat === 'number' ? rawLat : parseFloat(rawLat);
+  const lng = typeof rawLng === 'number' ? rawLng : parseFloat(rawLng);
+  const hasGps = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+
+  if (!hasGps || !health?.isLive || bus?.isTracking === false) {
+    return {
+      code: 'OFFLINE',
+      label: 'Offline',
+      variant: 'neutral',
+      hasGps,
+      health
+    };
+  }
+
+  const speed = Number(bus?.speed) || 0;
+  if (speed > 2) {
+    return {
+      code: 'MOVING',
+      label: 'Moving',
+      variant: 'success',
+      hasGps: true,
+      health
+    };
+  }
+
+  return {
+    code: 'STOPPED',
+    label: 'Stopped',
+    variant: 'warning',
+    hasGps: true,
+    health
+  };
+}
+
+export function mergeBusWithTelemetry(bus, overlay = {}) {
+  const cached = overlay[bus.id] || overlay[bus.number];
+  const baseMs = typeof bus.lastUpdated === 'number'
+    ? bus.lastUpdated
+    : (bus.updatedAt?.toMillis ? bus.updatedAt.toMillis() : 0);
+
+  if (cached && cached.timestamp && cached.timestamp >= baseMs) {
+    const stopped = cached.active === false || cached.isTracking === false;
+    return {
+      ...bus,
+      ...(cached.lat != null && cached.lng != null ? { location: { lat: cached.lat, lng: cached.lng } } : {}),
+      speed: stopped ? 0 : (cached.speed ?? bus.speed),
+      dayKm: cached.dayKm ?? bus.dayKm,
+      isTracking: !stopped,
+      lastUpdated: cached.timestamp,
+      locationSource: cached.source || bus.locationSource,
+      activeWatchers: cached.activeWatchers ?? bus.activeWatchers,
+      activeBroadcaster: stopped ? null : (cached.activeBroadcaster || bus.activeBroadcaster)
+    };
+  }
+  return bus;
+}
+
+export function getBusTimestampMs(bus) {
+  if (!bus) return 0;
+  if (typeof bus.lastUpdated === 'number' && bus.lastUpdated > 0) return bus.lastUpdated;
+  if (typeof bus.activeBroadcaster?.lastHeartbeat === 'number' && bus.activeBroadcaster.lastHeartbeat > 0) {
+    return bus.activeBroadcaster.lastHeartbeat;
+  }
+  if (typeof bus.updatedAt?.toMillis === 'function') return bus.updatedAt.toMillis();
+  if (typeof bus.updatedAt?.toDate === 'function') return bus.updatedAt.toDate().getTime();
+  return 0;
+}
+
+export function formatTelemetryDateTime(bus) {
+  const ts = getBusTimestampMs(bus);
+  if (!ts) return '—';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+}
+
 export function getBusByNumber(buses = [], busNumberQuery = '') {
   if (!busNumberQuery) return null;
   const q = String(busNumberQuery).toLowerCase().trim();
@@ -780,25 +1098,101 @@ export async function deleteBus(busId) {
 // ==========================================
 
 export const DEFAULT_ROUTES = [];
+const routeSubscribers = new Map(); // tenantKey -> { callbacks: Set<onUpdate>, unsubVersion }
+
+function getRoutesCacheStorageKey(tenantKey) {
+  return `cambus_routes_v2_${tenantKey || 'default'}`;
+}
+
+export function invalidateRoutesCache(tenantKey = getActiveTenantKey()) {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(`cambus_routes_v1_${tenantKey || 'default'}`);
+      window.localStorage.removeItem(getRoutesCacheStorageKey(tenantKey));
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function fetchRoutesFromFirestore(tenantKey = getActiveTenantKey()) {
+  const snapshot = await getDocs(query(tenantCollection('routes', tenantKey)));
+  const list = [];
+  if (!snapshot.empty) {
+    snapshot.forEach((docSnap) => {
+      list.push({ id: docSnap.id, ...docSnap.data() });
+    });
+    list.sort((a, b) => (a.code || a.name || '').localeCompare(b.code || b.name || ''));
+  }
+  return list;
+}
 
 export function subscribeToRoutes(onUpdate, onError) {
-  const q = query(tenantCollection('routes'));
-  return onSnapshot(q, (snapshot) => {
-    if (snapshot.empty) {
-      onUpdate(DEFAULT_ROUTES);
-    } else {
-      const list = [];
-      snapshot.forEach(docSnap => {
-        list.push({ id: docSnap.id, ...docSnap.data() });
+  const tenantKey = getActiveTenantKey();
+  const storageKey = getRoutesCacheStorageKey(tenantKey);
+  let entry = routeSubscribers.get(tenantKey);
+
+  if (!entry) {
+    entry = {
+      callbacks: new Set(),
+      latestList: null,
+      unsubVersion: null
+    };
+
+    const emitList = (list) => {
+      entry.latestList = list;
+      entry.callbacks.forEach((cb) => {
+        try { cb(list); } catch { /* ignore */ }
       });
-      list.sort((a, b) => (a.code || a.name || '').localeCompare(b.code || b.name || ''));
-      onUpdate(list);
+    };
+
+    entry.unsubVersion = subscribeToConfigVersion(tenantKey, (remoteVersion) => {
+      syncVersionedLocalCache({
+        storageKey,
+        remoteVersion,
+        fetchFresh: () => fetchRoutesFromFirestore(tenantKey)
+      })
+        .then((res) => emitList(res.data))
+        .catch((err) => {
+          console.warn('Routes sync error:', err);
+          if (onError) onError(err);
+        });
+    });
+
+    routeSubscribers.set(tenantKey, entry);
+
+    // Immediate cold boot hydration from localStorage / single Firestore fallback prior to RTDB handshake
+    syncVersionedLocalCache({
+      storageKey,
+      remoteVersion: 0,
+      fetchFresh: () => fetchRoutesFromFirestore(tenantKey)
+    })
+      .then((res) => {
+        if (!entry.latestList) emitList(res.data);
+      })
+      .catch((err) => {
+        console.warn('Initial routes fetch error, using defaults:', err);
+        emitList(DEFAULT_ROUTES);
+        if (onError) onError(err);
+      });
+  }
+
+  entry.callbacks.add(onUpdate);
+  if (entry.latestList) {
+    onUpdate(entry.latestList);
+  }
+
+  return () => {
+    const current = routeSubscribers.get(tenantKey);
+    if (!current) return;
+    current.callbacks.delete(onUpdate);
+    if (current.callbacks.size === 0) {
+      if (current.unsubVersion) {
+        try { current.unsubVersion(); } catch { /* ignore */ }
+      }
+      routeSubscribers.delete(tenantKey);
     }
-  }, (err) => {
-    console.warn("Routes subscription error, using defaults:", err);
-    onUpdate(DEFAULT_ROUTES);
-    if (onError) onError(err);
-  });
+  };
 }
 
 async function validateRouteConstraints(routeData, currentRouteId = null) {
@@ -833,6 +1227,8 @@ export async function createRoute(routeData) {
     updatedAt: serverTimestamp()
   };
   const docRef = await addDoc(collectionRef, payload);
+  invalidateRoutesCache(tenantId);
+  await bumpTenantConfigVersion(tenantId);
   return { id: docRef.id, ...payload };
 }
 
@@ -851,25 +1247,33 @@ export async function updateRoute(routeId, routeData) {
     }
   }
   await setDoc(docRef, payload, { merge: true });
+  invalidateRoutesCache(tenantId);
+  await bumpTenantConfigVersion(tenantId);
 }
 
 export async function deleteRoute(routeId) {
-  const docRef = tenantDoc('routes', routeId);
+  const tenantId = getActiveTenantKey();
+  const docRef = tenantDoc('routes', routeId, tenantId);
   await deleteDoc(docRef);
+  invalidateRoutesCache(tenantId);
+  await bumpTenantConfigVersion(tenantId);
 }
 
 export async function seedDefaultRoutesIfEmpty() {
-  const snapshot = await getDocs(tenantCollection('routes'));
+  const tenantId = getActiveTenantKey();
+  const snapshot = await getDocs(tenantCollection('routes', tenantId));
   if (snapshot.empty) {
     for (const r of DEFAULT_ROUTES) {
-      const docRef = tenantDoc('routes', r.id);
+      const docRef = tenantDoc('routes', r.id, tenantId);
       await setDoc(docRef, {
         ...r,
-        tenantId: getActiveTenantKey(),
+        tenantId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
     }
+    invalidateRoutesCache(tenantId);
+    await bumpTenantConfigVersion(tenantId);
   }
 }
 

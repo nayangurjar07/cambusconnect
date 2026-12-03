@@ -47,7 +47,7 @@ function encrypt(text, key) {
 
 export default async function handler(req, res) {
   setSecurityHeaders(res);
-  if (!enforceCors(req, res, ['POST', 'OPTIONS'])) {
+  if (!(await enforceCors(req, res, ['POST', 'OPTIONS']))) {
     return;
   }
 
@@ -56,7 +56,7 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: `Method ${req.method} not allowed` });
   }
 
-  const limitCheck = applyRateLimit(req, res, 30, 60 * 1000);
+  const limitCheck = applyRateLimit(req, res, 30, 60 * 1000, 'save-settings');
   if (!limitCheck.allowed) {
     return res.status(429).json({
       error: 'Too many requests. Please slow down and try again later.',
@@ -96,7 +96,9 @@ export default async function handler(req, res) {
 
   let authUser;
   try {
-    authUser = await verifyFirebaseToken(idToken, firebaseApiKey, tenantSlug);
+    authUser = await verifyFirebaseToken(idToken, firebaseApiKey, tenantSlug, {
+      verifyRevocationOnline: true
+    });
   } catch {
     return res.status(401).json({ error: 'Authentication failed' });
   }

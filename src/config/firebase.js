@@ -39,6 +39,14 @@ import {
   getCountFromServer,
   runTransaction
 } from 'firebase/firestore';
+import {
+  getDatabase,
+  ref as rtdbRef,
+  onValue as rtdbOnValue,
+  off as rtdbOff,
+  get as rtdbGet,
+  set as rtdbSet
+} from 'firebase/database';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -52,7 +60,7 @@ const firebaseConfig = {
 };
 
 // Dedicated Control-Plane Firebase for Platform Owner (/owner/* & /tenants registry).
-// Remains null until VITE_OWNER_FIREBASE_* env vars are provided — never falls back to IIST Firebase.
+// Remains null until VITE_OWNER_FIREBASE_* env vars are provided — never falls back to default campus Firebase.
 export const ownerFirebaseConfig = {
   apiKey: (import.meta.env.VITE_OWNER_FIREBASE_API_KEY || '').trim(),
   authDomain: (import.meta.env.VITE_OWNER_FIREBASE_AUTH_DOMAIN || '').trim(),
@@ -93,9 +101,24 @@ function initFirestoreInstance(targetApp, { multiTab = true } = {}) {
   }
 }
 
+function initRtdbInstance(targetApp, cfg) {
+  const url = String(cfg?.databaseURL || targetApp?.options?.databaseURL || '').trim();
+  if (!url) return null;
+  try {
+    return getDatabase(targetApp, url);
+  } catch {
+    try {
+      return getDatabase(targetApp);
+    } catch {
+      return null;
+    }
+  }
+}
+
 export let app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
 export let auth = getAuth(app);
 export let db = initFirestoreInstance(app);
+export let rtdb = initRtdbInstance(app, firebaseConfig);
 
 export let ownerApp = null;
 export let ownerAuth = null;
@@ -211,6 +234,9 @@ export function resolveTenantSubdomain() {
     .filter(Boolean);
 
   for (const rootDomain of configuredRootDomains) {
+    if (hostname === rootDomain || hostname === `www.${rootDomain}`) {
+      return { slug: null, source: 'root' };
+    }
     if (hostname.endsWith(`.${rootDomain}`)) {
       const sub = hostname.slice(0, -(rootDomain.length + 1));
       if (sub && !sub.includes('.')) {
@@ -220,6 +246,16 @@ export function resolveTenantSubdomain() {
         }
       }
     }
+  }
+
+  if (
+    hostname !== 'localhost' &&
+    !hostname.endsWith('.localhost') &&
+    !hostname.endsWith('.vercel.app') &&
+    !hostname.endsWith('.web.app') &&
+    !hostname.endsWith('.firebaseapp.com')
+  ) {
+    return { slug: null, source: 'custom_domain', customDomainHost: hostname };
   }
 
   return { slug: null, source: 'root' };
@@ -281,7 +317,7 @@ export function subscribeCampusFirebaseChange(listener) {
 
 /**
  * Returns a tenant-scoped Firestore CollectionReference.
- * Dedicated campus Firebase projects (including the primary IIST Firebase) store
+ * Dedicated campus Firebase projects (including the primary campus Firebase) store
  * operational data directly in root collections (`buses`, `routes`, `students`, etc.).
  */
 export function tenantCollection(colName, explicitTenantKey = null) {
@@ -359,6 +395,7 @@ export async function switchTenant(tenantKey, customFirebaseConfig = null) {
     app = campusApp;
     auth = getAuth(campusApp);
     db = initFirestoreInstance(campusApp);
+    rtdb = initRtdbInstance(campusApp, customFirebaseConfig);
     activeCampusFirebaseConfig = customFirebaseConfig;
     isDedicatedCampusFirebase = true;
     changed = nextProjectId !== prevProjectId || nextApiKey !== prevApiKey;
@@ -368,6 +405,7 @@ export async function switchTenant(tenantKey, customFirebaseConfig = null) {
     app = defaultApp;
     auth = getAuth(defaultApp);
     db = initFirestoreInstance(defaultApp);
+    rtdb = initRtdbInstance(defaultApp, firebaseConfig);
     activeCampusFirebaseConfig = firebaseConfig;
     isDedicatedCampusFirebase = false;
     changed = prevDedicated;
@@ -452,5 +490,10 @@ export {
   startAfter,
   startAt,
   getCountFromServer,
-  runTransaction
+  runTransaction,
+  rtdbRef,
+  rtdbOnValue,
+  rtdbOff,
+  rtdbGet,
+  rtdbSet
 };

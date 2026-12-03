@@ -5,7 +5,7 @@ import {
   applyRateLimit,
   getFirebaseServerEnv,
   verifyFirebaseToken,
-  getAuthorizedUserProfile
+  resolveHostTenantSlug
 } from './_security.js';
 
 function getServerMapsKey() {
@@ -18,16 +18,11 @@ function getServerMapsKey() {
 
 export default async function handler(req, res) {
   setSecurityHeaders(res);
-  if (!enforceCors(req, res, ['GET', 'OPTIONS'])) {
+  if (!(await enforceCors(req, res, ['GET', 'OPTIONS']))) {
     return;
   }
 
-  if (req.method !== 'GET') {
-    res.setHeader('Allow', ['GET', 'OPTIONS']);
-    return res.status(405).json({ error: `Method ${req.method} not allowed` });
-  }
-
-  const limitCheck = applyRateLimit(req, res, 120, 60 * 1000);
+  const limitCheck = applyRateLimit(req, res, 120, 60 * 1000, 'maps-config');
   if (!limitCheck.allowed) {
     return res.status(429).json({
       error: 'Too many requests. Please slow down and try again later.',
@@ -35,25 +30,37 @@ export default async function handler(req, res) {
     });
   }
 
-  // Require valid Firebase Auth Bearer token — Maps key is never served to unauthenticated callers
-  const { firebaseApiKey } = getFirebaseServerEnv();
+  // Fail closed if Firebase verification environment variables are unset
+  const { projectId, firebaseApiKey } = getFirebaseServerEnv();
+  if (!projectId || !firebaseApiKey) {
+    return res.status(500).json({ error: 'Server misconfigured: Firebase verification environment unset' });
+  }
+
+  // Require valid Firebase Auth Bearer token on all non-OPTIONS requests (fail closed on GET & POST)
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Unauthorized: Sign in required to load map layer' });
   }
   const idToken = authHeader.slice('Bearer '.length).trim();
-  const tenantSlug = String(req.query?.tenant || '').trim();
+  const hostTenantHint = (await resolveHostTenantSlug(req)) || '';
+  const tenantSlug = String(req.query?.tenant || hostTenantHint || '').trim();
 
   let authUser;
   try {
-    authUser = await verifyFirebaseToken(idToken, firebaseApiKey, tenantSlug);
+    authUser = await verifyFirebaseToken(idToken, firebaseApiKey, tenantSlug, {
+      verifyRevocationOnline: false
+    });
   } catch {
     return res.status(401).json({ error: 'Authentication failed' });
   }
 
-  const profile = await getAuthorizedUserProfile(idToken, authUser.email, authUser.projectId);
-  if (!profile) {
+  if (authUser.revoked || authUser.role === 'revoked') {
     return res.status(403).json({ error: 'Forbidden: Active institutional account required' });
+  }
+
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', ['GET', 'OPTIONS']);
+    return res.status(405).json({ error: `Method ${req.method} not allowed` });
   }
 
   const key = getServerMapsKey();

@@ -2,25 +2,58 @@
 // Shared security middleware & helpers for Vercel serverless API routes
 import crypto from 'crypto';
 
-const STATIC_ALLOWED_ORIGINS = new Set([
-  'http://localhost:3000',
-  'http://localhost:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:3000',
-  'http://127.0.0.1:5173',
-  'http://127.0.0.1:4173',
-  'https://cambusconnect.web.app',
+const PROD_ALLOWED_ORIGINS = new Set([
   'https://cambusconnect.in',
-  'https://www.cambusconnect.in'
+  'https://www.cambusconnect.in',
+  'https://cambusconnect.web.app'
 ]);
 
+const DEV_LOCALHOST_REGEX = /^http:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\.)?(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/i;
 const CAMBUS_SUBDOMAIN_REGEX = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\.cambusconnect\.in$/i;
-const LOCALHOST_SUBDOMAIN_REGEX = /^http:\/\/[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\.localhost:(3000|5173|4173)$/i;
 const DOC_ID_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
 const TRACKER_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
 const TENANT_SLUG_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+const RESERVED_SUBDOMAINS = new Set([
+  'www', 'app', 'portal', 'api', 'admin', 'owner', 'login', 'static', 'cdn', 'mail', 'assets'
+]);
 
-const rateLimitBuckets = new Map();
+const DYNAMIC_DOMAINS_TTL_MS = 5 * 60 * 1000; // 5 minutes memory cache
+const scopedRateLimitBuckets = globalThis.__cambusScopedRateLimits || new Map();
+globalThis.__cambusScopedRateLimits = scopedRateLimitBuckets;
+
+const dynamicDomainsCache = globalThis.__cambusDynamicDomainsCache || {
+  origins: new Set(),
+  slugByHost: new Map(),
+  expiresAt: 0
+};
+globalThis.__cambusDynamicDomainsCache = dynamicDomainsCache;
+
+export function resetDynamicDomainsCache() {
+  dynamicDomainsCache.origins = new Set();
+  dynamicDomainsCache.slugByHost = new Map();
+  dynamicDomainsCache.expiresAt = 0;
+}
+
+function cleanupExpiredRateLimits(now = Date.now()) {
+  for (const [scope, bucketMap] of scopedRateLimitBuckets.entries()) {
+    for (const [k, b] of bucketMap.entries()) {
+      if (now >= b.resetAt) bucketMap.delete(k);
+    }
+    if (bucketMap.size === 0 && scope !== 'default') {
+      scopedRateLimitBuckets.delete(scope);
+    }
+  }
+}
+
+if (!globalThis.__cambusRateLimitCleanupTimer) {
+  const timer = setInterval(() => cleanupExpiredRateLimits(), 60 * 1000);
+  if (typeof timer.unref === 'function') timer.unref();
+  globalThis.__cambusRateLimitCleanupTimer = timer;
+}
+
+export function isProductionRuntime() {
+  return process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production';
+}
 
 export function setSecurityHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -30,16 +63,127 @@ export function setSecurityHeaders(res) {
   res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
 }
 
-export function isAllowedOrigin(origin) {
+function extractHostAndOrigin(raw) {
+  const val = String(raw || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (!val) return null;
+  try {
+    const withScheme = val.startsWith('http://') || val.startsWith('https://') ? val : `https://${val}`;
+    const parsed = new URL(withScheme);
+    if (!parsed.hostname) return null;
+    const portSuffix = parsed.port ? `:${parsed.port}` : '';
+    return {
+      host: `${parsed.hostname}${portSuffix}`.toLowerCase(),
+      hostname: parsed.hostname.toLowerCase(),
+      origin: `${parsed.protocol}//${parsed.hostname}${portSuffix}`.toLowerCase()
+    };
+  } catch {
+    return null;
+  }
+}
+
+function collectDomainsFromTenantRecord(tenantId, tenantData, origins, slugByHost) {
+  if (!tenantData || typeof tenantData !== 'object') return;
+  const status = String(tenantData.status || 'active').toLowerCase().trim();
+  if (status !== 'active') return;
+
+  const slug = normalizeTenantSlug(tenantData.slug || tenantData.id || tenantId);
+  const candidates = [];
+
+  if (tenantData.customDomain) candidates.push(tenantData.customDomain);
+  for (const fieldName of ['customDomains', 'domains', 'allowedOrigins']) {
+    const rawVal = tenantData[fieldName];
+    if (Array.isArray(rawVal)) {
+      candidates.push(...rawVal);
+    } else if (typeof rawVal === 'string') {
+      candidates.push(...rawVal.split(','));
+    }
+  }
+
+  for (const item of candidates) {
+    const parsed = extractHostAndOrigin(item);
+    if (!parsed) continue;
+    if (parsed.hostname.endsWith('.vercel.app')) continue;
+    origins.add(parsed.origin);
+    origins.add(`https://${parsed.hostname}`);
+    if (!isProductionRuntime() && parsed.hostname === 'localhost') {
+      origins.add(`http://${parsed.host}`);
+    }
+    if (slug && slug !== 'default') {
+      slugByHost.set(parsed.hostname, slug);
+      slugByHost.set(parsed.host, slug);
+    }
+  }
+}
+
+export async function getDynamicTenantDomainsRegistry(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && dynamicDomainsCache.expiresAt > now) {
+    return dynamicDomainsCache;
+  }
+
+  const nextOrigins = new Set();
+  const nextSlugByHost = new Map();
+  const { projectId, ownerProjectId, databaseURL, ownerDatabaseURL } = getFirebaseServerEnv();
+  const registryProjects = [ownerProjectId, projectId].filter((pid, idx, arr) => pid && arr.indexOf(pid) === idx);
+
+  for (const pid of registryProjects) {
+    try {
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(pid)}/databases/(default)/documents/tenants?pageSize=200`
+      );
+      if (res.ok) {
+        const json = await res.json();
+        const docs = Array.isArray(json.documents) ? json.documents : [];
+        for (const d of docs) {
+          const docId = d.name ? d.name.split('/').pop() : '';
+          const fields = parseFirestoreFields(d.fields);
+          collectDomainsFromTenantRecord(docId, fields, nextOrigins, nextSlugByHost);
+        }
+      }
+    } catch {
+      // ignore network fallback; try next source
+    }
+  }
+
+  const rtdbBases = [ownerDatabaseURL, databaseURL].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
+  for (const dbBase of rtdbBases) {
+    try {
+      const rtdbRes = await fetch(`${dbBase.replace(/\/$/, '')}/tenants.json`);
+      if (rtdbRes.ok) {
+        const map = await rtdbRes.json();
+        if (map && typeof map === 'object') {
+          for (const [tid, tVal] of Object.entries(map)) {
+            if (!tVal || typeof tVal !== 'object') continue;
+            const metaNode = tVal.meta && typeof tVal.meta === 'object' ? { ...tVal, ...tVal.meta } : tVal;
+            collectDomainsFromTenantRecord(tid, metaNode, nextOrigins, nextSlugByHost);
+          }
+        }
+      }
+    } catch {
+      // ignore RTDB fallback error
+    }
+  }
+
+  dynamicDomainsCache.origins = nextOrigins;
+  dynamicDomainsCache.slugByHost = nextSlugByHost;
+  dynamicDomainsCache.expiresAt = now + DYNAMIC_DOMAINS_TTL_MS;
+  return dynamicDomainsCache;
+}
+
+export function isAllowedOriginSync(origin) {
   if (!origin || typeof origin !== 'string') return false;
-  const normalized = origin.trim();
-  if (STATIC_ALLOWED_ORIGINS.has(normalized)) return true;
+  const normalized = origin.trim().replace(/\/+$/, '');
+
+  if (PROD_ALLOWED_ORIGINS.has(normalized)) return true;
   if (CAMBUS_SUBDOMAIN_REGEX.test(normalized)) return true;
-  if (LOCALHOST_SUBDOMAIN_REGEX.test(normalized)) return true;
+
+  if (!isProductionRuntime() && DEV_LOCALHOST_REGEX.test(normalized)) {
+    return true;
+  }
 
   const extraOrigins = (process.env.ALLOWED_ORIGINS || '')
     .split(',')
-    .map((item) => item.trim())
+    .map((item) => item.trim().replace(/\/+$/, ''))
     .filter(Boolean);
   if (extraOrigins.includes(normalized)) return true;
 
@@ -49,14 +193,23 @@ export function isAllowedOrigin(origin) {
   return false;
 }
 
-export function enforceCors(req, res, methods = ['GET', 'POST', 'OPTIONS']) {
+export async function isAllowedOrigin(origin) {
+  if (isAllowedOriginSync(origin)) return true;
+  if (!origin || typeof origin !== 'string') return false;
+  const normalized = origin.trim().toLowerCase().replace(/\/+$/, '');
+  const registry = await getDynamicTenantDomainsRegistry(false);
+  return registry.origins.has(normalized);
+}
+
+export async function enforceCors(req, res, methods = ['GET', 'POST', 'OPTIONS']) {
   const origin = req.headers.origin;
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', methods.join(', '));
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
   if (origin) {
-    if (isAllowedOrigin(origin)) {
+    const allowed = await isAllowedOrigin(origin);
+    if (allowed) {
       res.setHeader('Access-Control-Allow-Origin', origin);
     } else {
       res.status(403).json({ error: 'Forbidden: Origin not authorized' });
@@ -73,19 +226,22 @@ export function enforceCors(req, res, methods = ['GET', 'POST', 'OPTIONS']) {
   return true;
 }
 
-export function applyRateLimit(req, res, maxRequests = 120, windowMs = 60 * 1000) {
+export function applyRateLimit(req, res, maxRequests = 120, windowMs = 60 * 1000, scope = 'default') {
   const forwarded = req.headers['x-vercel-forwarded-for'] || req.headers['x-real-ip'] || req.headers['x-forwarded-for'];
-  const clientIp = Array.isArray(forwarded)
+  const ip = Array.isArray(forwarded)
     ? forwarded[0]
     : String(forwarded || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
+  const host = String(req.headers.host || 'unknown').toLowerCase().trim();
 
-  const bucketKey = `${clientIp}:${req.method}:${(req.url || '').split('?')[0]}`;
+  const rateLimitBuckets = scopedRateLimitBuckets.get(scope) || new Map();
+  scopedRateLimitBuckets.set(scope, rateLimitBuckets);
+
+  // Key strictly by ip:host so callers cannot bypass limits by rotating query params like busId
+  const bucketKey = `${ip}:${host}`;
   const now = Date.now();
 
   if (rateLimitBuckets.size > 5000) {
-    for (const [k, b] of rateLimitBuckets.entries()) {
-      if (now >= b.resetAt) rateLimitBuckets.delete(k);
-    }
+    cleanupExpiredRateLimits(now);
   }
 
   let bucket = rateLimitBuckets.get(bucketKey);
@@ -114,7 +270,8 @@ export function getFirebaseServerEnv() {
   const firebaseApiKey = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
   const databaseURL = (process.env.FIREBASE_DATABASE_URL || process.env.VITE_FIREBASE_DATABASE_URL || '').trim();
   const ownerProjectId = (process.env.OWNER_FIREBASE_PROJECT_ID || process.env.VITE_OWNER_FIREBASE_PROJECT_ID || '').trim();
-  return { projectId, firebaseApiKey, databaseURL, ownerProjectId };
+  const ownerDatabaseURL = (process.env.OWNER_FIREBASE_DATABASE_URL || process.env.VITE_OWNER_FIREBASE_DATABASE_URL || '').trim();
+  return { projectId, firebaseApiKey, databaseURL, ownerProjectId, ownerDatabaseURL };
 }
 
 export function sanitizeDocId(raw) {
@@ -138,6 +295,90 @@ export function normalizeTenantSlug(raw) {
   if (!value || value === 'default') return 'default';
   if (!TENANT_SLUG_REGEX.test(value)) return null;
   return value;
+}
+
+export function getPrimaryTenantSlug() {
+  const configured = String(process.env.DEFAULT_TENANT_ID || process.env.VITE_DEFAULT_TENANT_ID || '').trim();
+  return (configured ? normalizeTenantSlug(configured) : null) || 'default';
+}
+
+export function extractSubdomainSlugFromHost(rawHost = '') {
+  const parsed = extractHostAndOrigin(rawHost);
+  if (!parsed) return null;
+  const hostname = parsed.hostname;
+
+  if (hostname.endsWith('.localhost')) {
+    const sub = hostname.slice(0, -'.localhost'.length).split('.').pop();
+    const clean = normalizeTenantSlug(sub);
+    if (clean && clean !== 'default' && !RESERVED_SUBDOMAINS.has(clean)) return clean;
+  }
+
+  const rootDomains = (process.env.ROOT_DOMAINS || process.env.VITE_ROOT_DOMAINS || 'cambusconnect.in')
+    .split(',')
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean);
+
+  for (const rootDomain of rootDomains) {
+    if (hostname.endsWith(`.${rootDomain}`)) {
+      const sub = hostname.slice(0, -(rootDomain.length + 1));
+      if (sub && !sub.includes('.')) {
+        const clean = normalizeTenantSlug(sub);
+        if (clean && clean !== 'default' && !RESERVED_SUBDOMAINS.has(clean)) return clean;
+      }
+    }
+  }
+
+  return null;
+}
+
+export async function resolveHostTenantSlug(req) {
+  const rawHost = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').trim();
+  const origin = String(req?.headers?.origin || '').trim();
+
+  for (const candidate of [origin, rawHost]) {
+    if (!candidate) continue;
+    const subSlug = extractSubdomainSlugFromHost(candidate);
+    if (subSlug) return subSlug;
+
+    const parsed = extractHostAndOrigin(candidate);
+    if (parsed) {
+      const registry = await getDynamicTenantDomainsRegistry(false);
+      const customSlug = registry.slugByHost.get(parsed.hostname) || registry.slugByHost.get(parsed.host);
+      if (customSlug) return customSlug;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves active tenant in strict SaaS precedence:
+ * 1. Request hostname/subdomain or matching custom domain in `tenants` registry
+ * 2. Authenticated user's `tenantId` Custom Claim
+ * 3. `process.env.DEFAULT_TENANT_ID` / `process.env.VITE_DEFAULT_TENANT_ID` (fallback `'default'`)
+ */
+export async function resolveRequestTenant(req, authUser = null, explicitOwnerOverride = null) {
+  const role = String(authUser?.role || '').toLowerCase().trim();
+  const isOwner = role === 'owner' || role === 'superadmin';
+
+  if (isOwner && explicitOwnerOverride && explicitOwnerOverride !== 'default') {
+    return explicitOwnerOverride;
+  }
+
+  const hostTenant = await resolveHostTenantSlug(req);
+  if (hostTenant) {
+    return hostTenant;
+  }
+
+  if (authUser?.tenantId && authUser.tenantId !== 'default') {
+    return authUser.tenantId;
+  }
+
+  if (authUser?.tenantId === 'default') {
+    const envPrimary = getPrimaryTenantSlug();
+    return envPrimary || 'default';
+  }
+
+  return getPrimaryTenantSlug();
 }
 
 export function parseFirestoreFields(fields) {
@@ -192,9 +433,15 @@ function decodeBase64Url(str) {
   return Buffer.from(str.replace(/-/g, '+').replace(/_/g, '/') + pad, 'base64');
 }
 
-export async function verifyFirebaseToken(idToken, apiKey = '', expectedTenantSlug = '') {
+export async function verifyFirebaseToken(idToken, apiKey = '', expectedTenantSlug = '', options = {}) {
+  const { verifyRevocationOnline = false } = options || {};
   if (!idToken || typeof idToken !== 'string' || idToken.length > 8192) {
     throw new Error('Invalid token');
+  }
+
+  const { projectId: defaultPid, ownerProjectId } = getFirebaseServerEnv();
+  if (!defaultPid && !ownerProjectId) {
+    throw new Error('Firebase server project configuration missing');
   }
 
   const parts = idToken.split('.');
@@ -251,15 +498,13 @@ export async function verifyFirebaseToken(idToken, apiKey = '', expectedTenantSl
     throw new Error('Invalid Firebase token signature');
   }
 
-  // Ensure token belongs to default campus, Owner control-plane, or a registered tenant in ownerDb
-  const { projectId: defaultPid, ownerProjectId } = getFirebaseServerEnv();
+  // Ensure token belongs to default campus, Owner control-plane, or a registered active tenant
   const isKnownCore = projectId === defaultPid || (ownerProjectId && projectId === ownerProjectId);
-
   if (!isKnownCore) {
     if (!ownerProjectId) {
       throw new Error('Unauthorized Firebase project');
     }
-    const cleanSlug = normalizeTenantSlug(expectedTenantSlug);
+    const cleanSlug = normalizeTenantSlug(expectedTenantSlug || payload.tenantId);
     let tenantAuthorized = false;
     if (cleanSlug && cleanSlug !== 'default') {
       const tRes = await fetch(
@@ -278,8 +523,8 @@ export async function verifyFirebaseToken(idToken, apiKey = '', expectedTenantSl
     }
   }
 
-  // Optional revocation/account lookup check when matching the default project API key
-  if (apiKey && projectId === defaultPid) {
+  // Online revocation check reserved strictly for sensitive admin mutation endpoints (e.g., save-settings)
+  if (verifyRevocationOnline && apiKey && projectId === defaultPid) {
     const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -290,11 +535,20 @@ export async function verifyFirebaseToken(idToken, apiKey = '', expectedTenantSl
     }
   }
 
+  const claimRole = typeof payload.role === 'string' ? payload.role.toLowerCase().trim() : null;
+  const claimTenantId = typeof payload.tenantId === 'string' ? (normalizeTenantSlug(payload.tenantId) || null) : null;
+  const claimAssignedBusId = payload.assignedBusId ? String(payload.assignedBusId).trim() : null;
+  const claimRevoked = payload.revoked === true || claimRole === 'revoked';
+
   return {
     localId: payload.user_id || payload.sub,
-    email: payload.email || '',
+    email: String(payload.email || '').toLowerCase().trim(),
     emailVerified: Boolean(payload.email_verified),
-    projectId
+    projectId,
+    role: claimRole,
+    tenantId: claimTenantId,
+    assignedBusId: claimAssignedBusId,
+    revoked: claimRevoked
   };
 }
 
@@ -342,10 +596,6 @@ export async function getAuthorizedUserProfile(idToken, rawEmail, projectId) {
   };
 }
 
-export function getPrimaryTenantSlug() {
-  return normalizeTenantSlug(process.env.VITE_DEFAULT_TENANT_ID || process.env.DEFAULT_TENANT_ID) || 'iist';
-}
-
 export function isRootCollectionTenant(projectId, tenantId) {
   const { projectId: defaultPid } = getFirebaseServerEnv();
   if (projectId && defaultPid && projectId !== defaultPid) return true;
@@ -353,12 +603,21 @@ export function isRootCollectionTenant(projectId, tenantId) {
   return cleanTenant === 'default' || cleanTenant === getPrimaryTenantSlug();
 }
 
-export function buildBusDocPath(projectId, tenantId, busId) {
+export function buildBusDocPath(projectId, tenantId, busId = '') {
   const safeProject = encodeURIComponent(projectId);
-  const safeBusId = encodeURIComponent(busId);
+  const safeBusId = busId ? `/${encodeURIComponent(busId)}` : '';
   if (!isRootCollectionTenant(projectId, tenantId)) {
     const safeTenant = encodeURIComponent(tenantId);
-    return `https://firestore.googleapis.com/v1/projects/${safeProject}/databases/(default)/documents/tenants/${safeTenant}/buses/${safeBusId}`;
+    return `https://firestore.googleapis.com/v1/projects/${safeProject}/databases/(default)/documents/tenants/${safeTenant}/buses${safeBusId}`;
   }
-  return `https://firestore.googleapis.com/v1/projects/${safeProject}/databases/(default)/documents/buses/${safeBusId}`;
+  return `https://firestore.googleapis.com/v1/projects/${safeProject}/databases/(default)/documents/buses${safeBusId}`;
+}
+
+export function buildRtdbLocationPath(projectId, tenantId, busId = '') {
+  const safeBusId = busId ? `/${encodeURIComponent(busId)}` : '';
+  if (!isRootCollectionTenant(projectId, tenantId)) {
+    const safeTenant = encodeURIComponent(tenantId);
+    return `tenants/${safeTenant}/live_locations${safeBusId}`;
+  }
+  return `live_locations${safeBusId}`;
 }

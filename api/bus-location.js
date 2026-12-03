@@ -12,14 +12,18 @@ import {
   isRootCollectionTenant,
   parseFirestoreFields,
   verifyFirebaseToken,
-  getAuthorizedUserProfile,
-  buildBusDocPath
+  buildBusDocPath,
+  buildRtdbLocationPath,
+  resolveHostTenantSlug,
+  resolveRequestTenant
 } from './_security.js';
 
-const ACTIVE_SYNC_INTERVAL_MS = 60 * 1000;
-const IDLE_SYNC_INTERVAL_MS = 300 * 1000;
+const ACTIVE_SYNC_INTERVAL_MS = 15 * 1000;
+const IDLE_SYNC_INTERVAL_MS = 30 * 1000;
 const WATCHER_TTL_MS = 45 * 1000;
-const MIN_DISPLACEMENT_METERS = 35;
+const MEMORY_CACHE_TTL_MS = 30 * 1000;
+const BUS_META_CACHE_TTL_MS = 60 * 1000;
+const MIN_DISPLACEMENT_METERS = 15;
 const MAX_CACHED_BUSES = 2000;
 
 const busTelemetryMemoryCache = globalThis.__cambusTelemetryCache || new Map();
@@ -29,7 +33,7 @@ function pruneTelemetryMemoryCache() {
   if (busTelemetryMemoryCache.size <= MAX_CACHED_BUSES) return;
   const now = Date.now();
   for (const [key, entry] of busTelemetryMemoryCache.entries()) {
-    const ts = entry.locationData?.timestamp || 0;
+    const ts = entry.fetchedAt || entry.locationData?.timestamp || 0;
     if (now - ts > 15 * 60 * 1000) {
       busTelemetryMemoryCache.delete(key);
     }
@@ -72,23 +76,15 @@ function decrypt(text, key) {
   return decrypted.toString();
 }
 
-function isStaffAssignedToBus(userProfile, busFields, busId) {
-  if (!userProfile) return false;
-  if (['admin', 'owner', 'superadmin'].includes(userProfile.role)) return true;
+function isStaffAssignedToBus(email, role, assignedBusId, busFields, busId) {
+  if (!email || !role) return false;
+  if (['admin', 'owner', 'superadmin'].includes(role)) return true;
 
-  const email = userProfile.email.toLowerCase();
-  if (userProfile.assignedBusId && String(userProfile.assignedBusId).trim() === String(busId).trim()) {
+  const cleanEmail = email.toLowerCase().trim();
+  if (assignedBusId && String(assignedBusId).trim() === String(busId).trim()) {
     return true;
   }
   if (!busFields) return false;
-
-  if (
-    busFields.number != null &&
-    userProfile.assignedBus &&
-    String(busFields.number).trim().toLowerCase() === String(userProfile.assignedBus).trim().toLowerCase()
-  ) {
-    return true;
-  }
 
   const assignedEmails = [
     busFields.driverEmail,
@@ -103,12 +99,55 @@ function isStaffAssignedToBus(userProfile, busFields, busId) {
     .filter(Boolean)
     .map((item) => String(item).toLowerCase().trim());
 
-  return assignedEmails.includes(email);
+  return assignedEmails.includes(cleanEmail);
+}
+
+function resolveAuthoritativeTier(email, role, busFields) {
+  if (role === 'admin' || role === 'owner' || role === 'superadmin') return 'primary';
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  if (!busFields || !cleanEmail) return 'secondary';
+
+  if (role === 'driver') {
+    const primaryEmail = String(busFields.primaryDriver?.email || busFields.driverEmail || '').toLowerCase().trim();
+    if (primaryEmail && primaryEmail === cleanEmail) return 'primary';
+    if (busFields.secondaryDriver?.email?.toLowerCase().trim() === cleanEmail) return 'secondary';
+    const firstListed = Array.isArray(busFields.driverEmails) && busFields.driverEmails[0]
+      ? String(busFields.driverEmails[0]).toLowerCase().trim()
+      : '';
+    return primaryEmail ? 'secondary' : (firstListed === cleanEmail ? 'primary' : 'secondary');
+  }
+
+  if (role === 'conductor') {
+    const primaryEmail = String(busFields.primaryConductor?.email || busFields.conductorEmail || '').toLowerCase().trim();
+    if (primaryEmail && primaryEmail === cleanEmail) return 'primary';
+    if (busFields.secondaryConductor?.email?.toLowerCase().trim() === cleanEmail) return 'secondary';
+    const firstListed = Array.isArray(busFields.conductorEmails) && busFields.conductorEmails[0]
+      ? String(busFields.conductorEmails[0]).toLowerCase().trim()
+      : '';
+    return primaryEmail ? 'secondary' : (firstListed === cleanEmail ? 'primary' : 'secondary');
+  }
+
+  return 'secondary';
+}
+
+function safeParseJsonBody(req) {
+  if (req.body == null || req.body === '') return {};
+  if (typeof req.body === 'string') {
+    const parsed = JSON.parse(req.body || '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('JSON body must be an object');
+    }
+    return parsed;
+  }
+  if (typeof req.body === 'object' && !Array.isArray(req.body)) {
+    return req.body;
+  }
+  throw new Error('Invalid request body type');
 }
 
 export default async function handler(req, res) {
   setSecurityHeaders(res);
-  if (!enforceCors(req, res, ['GET', 'POST', 'OPTIONS'])) {
+  if (!(await enforceCors(req, res, ['GET', 'POST', 'OPTIONS']))) {
     return;
   }
 
@@ -117,12 +156,21 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: `Method ${req.method} not allowed` });
   }
 
-  const limitCheck = applyRateLimit(req, res, 180, 60 * 1000);
+  const limitCheck = applyRateLimit(req, res, 180, 60 * 1000, 'bus-location');
   if (!limitCheck.allowed) {
     return res.status(429).json({
       error: 'Too many requests. Please slow down and try again later.',
       retryAfterSeconds: limitCheck.retryAfter
     });
+  }
+
+  let parsedBody = {};
+  if (req.method === 'POST') {
+    try {
+      parsedBody = safeParseJsonBody(req);
+    } catch {
+      return res.status(400).json({ error: 'Malformed JSON in request body.' });
+    }
   }
 
   const { projectId: defaultProjectId, firebaseApiKey, databaseURL } = getFirebaseServerEnv();
@@ -133,10 +181,14 @@ export default async function handler(req, res) {
   }
   const idToken = authHeader.slice('Bearer '.length).trim();
 
-  const preRequestedTenant = normalizeTenantSlug(req.query?.tenant || req.body?.tenantId) || '';
+  const hostTenantHint = (await resolveHostTenantSlug(req)) || '';
+  const preRequestedTenant = normalizeTenantSlug(req.query?.tenant || parsedBody?.tenantId) || hostTenantHint;
   let authUser;
   try {
-    authUser = await verifyFirebaseToken(idToken, firebaseApiKey, preRequestedTenant);
+    // Pure local cryptographic RS256 verification (0 external accounts:lookup or Firestore users GET calls)
+    authUser = await verifyFirebaseToken(idToken, firebaseApiKey, preRequestedTenant, {
+      verifyRevocationOnline: false
+    });
   } catch {
     return res.status(401).json({ error: 'Authentication failed' });
   }
@@ -146,39 +198,37 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: 'Server configuration missing Firebase project' });
   }
 
-  const rawEmail = authUser.email || authUser.providerUserInfo?.[0]?.email || '';
-  const userProfile = await getAuthorizedUserProfile(idToken, rawEmail, projectId);
-  if (!userProfile) {
-    return res.status(403).json({ error: 'Access denied: No active authorized profile found' });
+  if (authUser.revoked) {
+    return res.status(403).json({ error: 'Access denied: Account access revoked or suspended' });
   }
 
-  const isPlatformOwner = userProfile.role === 'owner' || userProfile.role === 'superadmin';
-  const requestedTenant = normalizeTenantSlug(req.query?.tenant || req.body?.tenantId);
+  const tokenRole = authUser.role;
+  const isPlatformOwner = tokenRole === 'owner' || tokenRole === 'superadmin';
+  const requestedTenant = normalizeTenantSlug(req.query?.tenant || parsedBody?.tenantId);
   if (req.query?.tenant && !requestedTenant) {
     return res.status(400).json({ error: 'Invalid tenant identifier' });
   }
 
-  const effectiveTenant =
-    isPlatformOwner && requestedTenant ? requestedTenant : userProfile.tenantId || 'default';
+  // Enforce strict tenant isolation if host header/domain specifies a distinct campus tenant
+  if (hostTenantHint && !isPlatformOwner && authUser.tenantId && authUser.tenantId !== 'default' && authUser.tenantId !== hostTenantHint) {
+    return res.status(403).json({ error: 'Access denied: Account does not belong to this campus domain' });
+  }
+
+  const effectiveTenant = await resolveRequestTenant(req, authUser, requestedTenant);
 
   const getCacheKey = (key) =>
     effectiveTenant && effectiveTenant !== 'default' ? `${effectiveTenant}__${key}` : key;
 
   // ========================================================================
-  // POST: DRIVER / CONDUCTOR / ADMIN LIVE GPS BROADCAST
+  // POST: DRIVER / CONDUCTOR / ADMIN LIVE GPS BROADCAST (CLAIMS-ENFORCED)
   // ========================================================================
   if (req.method === 'POST') {
-    if (!['driver', 'conductor', 'admin', 'owner', 'superadmin'].includes(userProfile.role)) {
-      return res.status(403).json({ error: 'Forbidden: Insufficient permissions to broadcast fleet GPS' });
+    // Strictly verify role from Firebase Custom Claims — never trust req.body.role or req.body.roleTier
+    if (!tokenRole || !['driver', 'conductor', 'admin'].includes(tokenRole)) {
+      return res.status(403).json({ error: 'Forbidden: Verified driver, conductor, or admin claim required' });
     }
 
     pruneTelemetryMemoryCache();
-    let body;
-    try {
-      body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
-    } catch {
-      return res.status(400).json({ error: 'Malformed JSON in request body.' });
-    }
 
     const {
       busId,
@@ -188,26 +238,42 @@ export default async function handler(req, res) {
       speed = 0,
       heading = 0,
       accuracy = 10,
-      roleTier = 'primary',
       streamSource = 'gps',
       action = 'broadcast'
-    } = body;
+    } = parsedBody;
 
     const targetKey = sanitizeDocId(busId || busNumber);
     if (!targetKey) {
       return res.status(400).json({ error: 'Invalid or missing busId parameter' });
     }
 
-    // Verify bus exists in caller's tenant and driver/conductor is assigned to this bus
-    const busRes = await fetch(buildBusDocPath(projectId, effectiveTenant, targetKey), {
-      headers: { 'Authorization': `Bearer ${idToken}` }
-    });
-    if (!busRes.ok) {
-      return res.status(403).json({ error: 'Bus record not found or unauthorized in this campus partition' });
+    const cacheKey = getCacheKey(targetKey);
+    const now = Date.now();
+    let entry = busTelemetryMemoryCache.get(cacheKey) || {
+      locationData: null,
+      fetchedAt: 0,
+      busFields: null,
+      busFieldsFetchedAt: 0,
+      lastFirestoreSyncAt: 0,
+      lastRtdbSyncAt: 0,
+      watchers: new Map()
+    };
+
+    // Reuse cached bus metadata on warm containers for 60s to minimize Firestore REST reads
+    let busFields = entry.busFields;
+    if (!busFields || now - (entry.busFieldsFetchedAt || 0) >= BUS_META_CACHE_TTL_MS) {
+      const busRes = await fetch(buildBusDocPath(projectId, effectiveTenant, targetKey), {
+        headers: { 'Authorization': `Bearer ${idToken}` }
+      });
+      if (!busRes.ok) {
+        return res.status(403).json({ error: 'Bus record not found or unauthorized in this campus partition' });
+      }
+      const busDoc = await busRes.json();
+      busFields = parseFirestoreFields(busDoc.fields);
+      entry.busFields = busFields;
+      entry.busFieldsFetchedAt = now;
     }
 
-    const busDoc = await busRes.json();
-    const busFields = parseFirestoreFields(busDoc.fields);
     const busTenant = normalizeTenantSlug(busFields.tenantId) || effectiveTenant;
     const primarySlug = getPrimaryTenantSlug();
     const tenantMatches =
@@ -215,40 +281,69 @@ export default async function handler(req, res) {
       (projectId === defaultProjectId &&
         ['default', primarySlug].includes(busTenant) &&
         ['default', primarySlug].includes(effectiveTenant));
-    if (!isPlatformOwner && !tenantMatches) {
+    if (!tenantMatches) {
       return res.status(403).json({ error: 'Cross-tenant bus telemetry update forbidden' });
     }
-    if (!isStaffAssignedToBus(userProfile, busFields, targetKey)) {
+
+    if (!isStaffAssignedToBus(authUser.email, tokenRole, authUser.assignedBusId, busFields, targetKey)) {
       return res.status(403).json({ error: 'Forbidden: Crew member is not assigned to this bus' });
     }
 
-    const authoritativeRole = userProfile.role;
-    const authoritativeName = userProfile.name || userProfile.email;
-    const authoritativeTier = String(roleTier).toLowerCase() === 'secondary' ? 'secondary' : 'primary';
-
-    const cacheKey = getCacheKey(targetKey);
-    const now = Date.now();
-    let entry = busTelemetryMemoryCache.get(cacheKey) || {
-      locationData: null,
-      lastFirestoreSyncAt: 0,
-      lastRtdbSyncAt: 0,
-      watchers: new Map()
-    };
-
+    const authoritativeRole = tokenRole;
+    const authoritativeName = authUser.email;
+    const authoritativeTier = resolveAuthoritativeTier(authUser.email, authoritativeRole, busFields);
     const activeWatchers = pruneAndCountWatchers(entry);
 
     if (action === 'stop') {
-      entry.locationData = {
+      const stopPayload = {
         ...(entry.locationData || {}),
+        busId: targetKey,
+        tenantId: effectiveTenant,
+        active: false,
         isTracking: false,
         speed: 0,
+        activeBroadcaster: null,
+        stoppedAt: now,
         timestamp: now,
         activeWatchers
       };
+      entry.locationData = stopPayload;
+      entry.fetchedAt = now;
+      entry.lastRtdbSyncAt = now;
+
+      let stoppedInRtdb = false;
+      if (databaseURL) {
+        const rtdbPath = buildRtdbLocationPath(projectId, effectiveTenant, targetKey);
+        const rtdbUrl = `${databaseURL.replace(/\/$/, '')}/${rtdbPath}.json?auth=${encodeURIComponent(idToken)}`;
+        try {
+          const putRes = await fetch(rtdbUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              busId: targetKey,
+              busNumber: stopPayload.busNumber || String(busFields.number || busNumber || targetKey).slice(0, 32),
+              tenantId: effectiveTenant,
+              active: false,
+              isTracking: false,
+              speed: 0,
+              activeBroadcaster: null,
+              stoppedAt: now,
+              timestamp: now
+            })
+          });
+          stoppedInRtdb = putRes.ok;
+        } catch (err) {
+          console.warn('RTDB stop update warning:', err.message);
+        }
+      }
+
       busTelemetryMemoryCache.set(cacheKey, entry);
+      busTelemetryMemoryCache.delete(`__ALL__:${effectiveTenant}`);
+
       return res.status(200).json({
         success: true,
         stopped: true,
+        syncedToFirebase: stoppedInRtdb,
         activeWatchers
       });
     }
@@ -268,7 +363,7 @@ export default async function handler(req, res) {
     }
 
     let userPriority = 4;
-    if (authoritativeRole === 'admin' || isPlatformOwner) userPriority = 1;
+    if (authoritativeRole === 'admin') userPriority = 1;
     else if (authoritativeRole === 'driver') userPriority = authoritativeTier === 'primary' ? 1 : 2;
     else if (authoritativeRole === 'conductor') userPriority = authoritativeTier === 'primary' ? 3 : 4;
 
@@ -276,7 +371,7 @@ export default async function handler(req, res) {
     if (
       existingBroadcaster &&
       existingBroadcaster.email &&
-      existingBroadcaster.email !== userProfile.email &&
+      existingBroadcaster.email !== authUser.email &&
       now - (existingBroadcaster.lastHeartbeat || 0) < 25000 &&
       userPriority > existingBroadcaster.priority
     ) {
@@ -302,13 +397,14 @@ export default async function handler(req, res) {
       speed: Math.min(200, Math.max(0, Math.round(Number(speed) || 0))),
       heading: Math.min(360, Math.max(0, Number(heading) || 0)),
       accuracy: Math.min(5000, Math.max(0, Math.round(Number(accuracy) || 0))),
+      active: true,
       isTracking: true,
       timestamp: now,
       source: streamSource === 'simulation' ? 'simulation' : `${authoritativeRole}_phone`,
       activeWatchers,
       mode: activeWatchers > 0 ? 'HIGH_FREQ_WATCHED' : 'ECO_IDLE',
       activeBroadcaster: {
-        email: userProfile.email,
+        email: authUser.email,
         name: authoritativeName,
         role: authoritativeRole,
         roleTier: authoritativeTier,
@@ -319,6 +415,7 @@ export default async function handler(req, res) {
     };
 
     entry.locationData = locationPayload;
+    entry.fetchedAt = now;
 
     const syncThresholdMs = activeWatchers > 0 ? ACTIVE_SYNC_INTERVAL_MS : IDLE_SYNC_INTERVAL_MS;
     const timeSinceLastSync = now - (entry.lastRtdbSyncAt || 0);
@@ -329,7 +426,8 @@ export default async function handler(req, res) {
     let syncedToFirebase = false;
     if (shouldPersistToFirebase) {
       entry.lastRtdbSyncAt = now;
-      const rtdbUrl = `${databaseURL.replace(/\/$/, '')}/live_locations/${encodeURIComponent(cacheKey)}.json?auth=${encodeURIComponent(idToken)}`;
+      const rtdbPath = buildRtdbLocationPath(projectId, effectiveTenant, targetKey);
+      const rtdbUrl = `${databaseURL.replace(/\/$/, '')}/${rtdbPath}.json?auth=${encodeURIComponent(idToken)}`;
       try {
         const putRes = await fetch(rtdbUrl, {
           method: 'PUT',
@@ -343,6 +441,7 @@ export default async function handler(req, res) {
     }
 
     busTelemetryMemoryCache.set(cacheKey, entry);
+    busTelemetryMemoryCache.delete(`__ALL__:${effectiveTenant}`);
 
     return res.status(200).json({
       success: true,
@@ -350,13 +449,105 @@ export default async function handler(req, res) {
       syncedToFirebase,
       activeWatchers,
       mode: locationPayload.mode,
-      recommendedIntervalMs: activeWatchers > 0 ? 15000 : 60000,
+      recommendedIntervalMs: activeWatchers > 0 ? 15000 : 30000,
       location: locationPayload
     });
   }
 
   // ========================================================================
-  // GET: AUTHENTICATED TENANT USER READS BUS LOCATION
+  // GET ?all=true: BATCHED ADMIN LIVE FLEET TELEMETRY READ (1 REQUEST)
+  // ========================================================================
+  if (String(req.query?.all || '').toLowerCase() === 'true') {
+    if (!['admin', 'owner', 'superadmin'].includes(tokenRole || '')) {
+      return res.status(403).json({ error: 'Forbidden: Admin privileges required for fleet-wide telemetry' });
+    }
+
+    const now = Date.now();
+    const batchKey = `__ALL__:${effectiveTenant}`;
+    const batchCached = busTelemetryMemoryCache.get(batchKey);
+    if (batchCached?.fetchedAt && now - batchCached.fetchedAt < MEMORY_CACHE_TTL_MS) {
+      return res.status(200).json({
+        success: true,
+        tenantId: effectiveTenant,
+        buses: batchCached.buses || {},
+        cacheHit: 'MEMORY'
+      });
+    }
+
+    const fleetMap = {};
+    if (databaseURL) {
+      try {
+        const rtdbPath = buildRtdbLocationPath(projectId, effectiveTenant);
+        const rtdbUrl = `${databaseURL.replace(/\/$/, '')}/${rtdbPath}.json?auth=${encodeURIComponent(idToken)}`;
+        const rtdbRes = await fetch(rtdbUrl);
+        if (rtdbRes.ok) {
+          const data = await rtdbRes.json();
+          if (data && typeof data === 'object') {
+            for (const [bId, loc] of Object.entries(data)) {
+              if (!loc || typeof loc !== 'object') continue;
+              const locTenant = normalizeTenantSlug(loc.tenantId) || effectiveTenant;
+              if (!isPlatformOwner && locTenant !== effectiveTenant) continue;
+              fleetMap[bId] = loc;
+
+              const singleKey = getCacheKey(bId);
+              const existingEntry = busTelemetryMemoryCache.get(singleKey) || {
+                watchers: new Map(),
+                lastFirestoreSyncAt: 0,
+                lastRtdbSyncAt: 0
+              };
+              existingEntry.locationData = loc;
+              existingEntry.fetchedAt = now;
+              busTelemetryMemoryCache.set(singleKey, existingEntry);
+            }
+          }
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    if (Object.keys(fleetMap).length === 0) {
+      try {
+        const busesRes = await fetch(`${buildBusDocPath(projectId, effectiveTenant)}?pageSize=200`, {
+          headers: { 'Authorization': `Bearer ${idToken}` }
+        });
+        if (busesRes.ok) {
+          const payload = await busesRes.json();
+          const docs = Array.isArray(payload.documents) ? payload.documents : [];
+          docs.forEach((docSnap) => {
+            const bId = docSnap.name ? docSnap.name.split('/').pop() : '';
+            const f = parseFirestoreFields(docSnap.fields);
+            if (!bId || !f.location || f.location.lat == null || f.location.lng == null) return;
+            fleetMap[bId] = {
+              busId: bId,
+              tenantId: effectiveTenant,
+              lat: Number(f.location.lat),
+              lng: Number(f.location.lng),
+              speed: Number(f.speed || 0),
+              timestamp: Number(f.lastUpdated || now),
+              isTracking: Boolean(f.isTracking),
+              active: Boolean(f.isTracking),
+              activeBroadcaster: f.activeBroadcaster || null,
+              source: f.locationSource || 'firestore_snapshot'
+            };
+          });
+        }
+      } catch {
+        // return empty map cleanly
+      }
+    }
+
+    busTelemetryMemoryCache.set(batchKey, { fetchedAt: now, buses: fleetMap });
+    return res.status(200).json({
+      success: true,
+      tenantId: effectiveTenant,
+      buses: fleetMap,
+      cacheHit: 'RTDB'
+    });
+  }
+
+  // ========================================================================
+  // GET: AUTHENTICATED TENANT USER READS SINGLE BUS LOCATION
   // ========================================================================
   const lookupKey = sanitizeDocId(req.query?.busId || req.query?.busNumber);
   if (!lookupKey) {
@@ -370,6 +561,9 @@ export default async function handler(req, res) {
   if (!entry) {
     entry = {
       locationData: null,
+      fetchedAt: 0,
+      busFields: null,
+      busFieldsFetchedAt: 0,
       lastFirestoreSyncAt: 0,
       lastRtdbSyncAt: 0,
       watchers: new Map()
@@ -377,27 +571,40 @@ export default async function handler(req, res) {
     busTelemetryMemoryCache.set(cacheKey, entry);
   }
 
-  if (watch !== 'false' && entry.watchers.size < 5000) {
-    entry.watchers.set(userProfile.email, now + WATCHER_TTL_MS);
+  if (watch !== 'false' && entry.watchers.size < 5000 && authUser.email) {
+    entry.watchers.set(authUser.email, now + WATCHER_TTL_MS);
   }
   const activeWatchers = pruneAndCountWatchers(entry);
 
-  // 1. RAM Cache Hit (< 35s)
-  if (entry.locationData && entry.locationData.timestamp && now - entry.locationData.timestamp < 35000) {
-    return res.status(200).json({
-      ...entry.locationData,
+  // 1. RAM Cache Hit (< 30s since last fetch — prevents idle cache-miss stampede)
+  if (entry.fetchedAt && now - entry.fetchedAt < MEMORY_CACHE_TTL_MS) {
+    if (entry.locationData) {
+      return res.status(200).json({
+        ...entry.locationData,
+        activeWatchers,
+        cacheHit: 'MEMORY'
+      });
+    }
+    return res.status(404).json({
+      error: 'Live location unavailable',
+      isTracking: false,
       activeWatchers,
       cacheHit: 'MEMORY'
     });
   }
 
-  // 2. Verify bus in Firestore (authoritative source + tenant check)
+  // 2. Fetch RTDB / Firestore / Hardware on cache miss and store fetchedAt timestamp
   try {
-    const busRes = await fetch(buildBusDocPath(projectId, effectiveTenant, lookupKey), {
-      headers: { 'Authorization': `Bearer ${idToken}` }
-    });
+    let busFields = entry.busFields;
+    if (!busFields || now - (entry.busFieldsFetchedAt || 0) >= BUS_META_CACHE_TTL_MS) {
+      const busRes = await fetch(buildBusDocPath(projectId, effectiveTenant, lookupKey), {
+        headers: { 'Authorization': `Bearer ${idToken}` }
+      });
+      busFields = busRes.ok ? parseFirestoreFields((await busRes.json()).fields) : null;
+      entry.busFields = busFields;
+      entry.busFieldsFetchedAt = now;
+    }
 
-    const busFields = busRes.ok ? parseFirestoreFields((await busRes.json()).fields) : null;
     if (busFields) {
       const busTenant = normalizeTenantSlug(busFields.tenantId) || effectiveTenant;
       const primarySlug = getPrimaryTenantSlug();
@@ -411,10 +618,10 @@ export default async function handler(req, res) {
       }
     }
 
-    // Check RTDB if configured (verify broadcaster & tenant match)
     if (databaseURL) {
       try {
-        const rtdbUrl = `${databaseURL.replace(/\/$/, '')}/live_locations/${encodeURIComponent(cacheKey)}.json?auth=${encodeURIComponent(idToken)}`;
+        const rtdbPath = buildRtdbLocationPath(projectId, effectiveTenant, lookupKey);
+        const rtdbUrl = `${databaseURL.replace(/\/$/, '')}/${rtdbPath}.json?auth=${encodeURIComponent(idToken)}`;
         const cacheRes = await fetch(rtdbUrl);
         if (cacheRes.ok) {
           const rtdbLocation = await cacheRes.json();
@@ -422,16 +629,33 @@ export default async function handler(req, res) {
           const broadcasterValid =
             !busFields ||
             !rtdbBroadcaster ||
-            isStaffAssignedToBus({ email: rtdbBroadcaster, role: rtdbLocation?.activeBroadcaster?.role || 'driver' }, busFields, lookupKey);
+            isStaffAssignedToBus(
+              rtdbBroadcaster,
+              rtdbLocation?.activeBroadcaster?.role || 'driver',
+              null,
+              busFields,
+              lookupKey
+            );
 
-          if (rtdbLocation && rtdbLocation.lat != null && rtdbLocation.lng != null && broadcasterValid) {
-            entry.locationData = { ...rtdbLocation, activeWatchers };
-            busTelemetryMemoryCache.set(cacheKey, entry);
-            return res.status(200).json({
-              ...entry.locationData,
-              activeWatchers,
-              cacheHit: 'RTDB'
-            });
+          if (rtdbLocation && broadcasterValid) {
+            if (rtdbLocation.active === false) {
+              entry.locationData = { ...rtdbLocation, isTracking: false, activeWatchers };
+              entry.fetchedAt = now;
+              busTelemetryMemoryCache.set(cacheKey, entry);
+              return res.status(200).json({
+                ...entry.locationData,
+                cacheHit: 'RTDB'
+              });
+            }
+            if (rtdbLocation.lat != null && rtdbLocation.lng != null) {
+              entry.locationData = { ...rtdbLocation, activeWatchers };
+              entry.fetchedAt = now;
+              busTelemetryMemoryCache.set(cacheKey, entry);
+              return res.status(200).json({
+                ...entry.locationData,
+                cacheHit: 'RTDB'
+              });
+            }
           }
         }
       } catch {
@@ -440,6 +664,9 @@ export default async function handler(req, res) {
     }
 
     if (!busFields) {
+      entry.locationData = null;
+      entry.fetchedAt = now;
+      busTelemetryMemoryCache.set(cacheKey, entry);
       return res.status(404).json({
         error: 'Live location unavailable',
         isTracking: false,
@@ -456,11 +683,13 @@ export default async function handler(req, res) {
         speed: Number(busFields.speed || 0),
         timestamp: Number(busFields.lastUpdated || now),
         isTracking: Boolean(busFields.isTracking),
+        active: Boolean(busFields.isTracking),
         activeBroadcaster: busFields.activeBroadcaster || null,
         activeWatchers,
         source: busFields.locationSource || 'firestore_snapshot'
       };
       entry.locationData = docLoc;
+      entry.fetchedAt = now;
       busTelemetryMemoryCache.set(cacheKey, entry);
       return res.status(200).json(docLoc);
     }
@@ -468,6 +697,9 @@ export default async function handler(req, res) {
     const rawTrackerId = busFields.trackerId || busFields.tracking?.trackerId || '';
     const trackerId = sanitizeTrackerId(rawTrackerId);
     if (!trackerId) {
+      entry.locationData = null;
+      entry.fetchedAt = now;
+      busTelemetryMemoryCache.set(cacheKey, entry);
       return res.status(404).json({
         error: 'Live location for this bus has not started yet.',
         isTracking: false,
@@ -480,7 +712,7 @@ export default async function handler(req, res) {
     let mmiApiKey = (process.env.MAPMYINDIA_API_KEY || '').trim();
     let mmiClientSecret = (process.env.MAPMYINDIA_CLIENT_SECRET || '').trim();
 
-    if (['admin', 'owner', 'superadmin'].includes(userProfile.role)) {
+    if (['admin', 'owner', 'superadmin'].includes(tokenRole || '')) {
       const settingsPath = isRootCollectionTenant(projectId, effectiveTenant)
         ? 'settings/tracking'
         : `tenants/${encodeURIComponent(effectiveTenant)}/settings/tracking`;
@@ -500,6 +732,9 @@ export default async function handler(req, res) {
     }
 
     if (!mmiApiKey) {
+      entry.locationData = null;
+      entry.fetchedAt = now;
+      busTelemetryMemoryCache.set(cacheKey, entry);
       return res.status(404).json({
         error: 'Live location unavailable',
         isTracking: false,
@@ -578,6 +813,7 @@ export default async function handler(req, res) {
       lng: hwLng,
       speed: hwSpeed,
       heading: hwHeading,
+      active: true,
       isTracking: true,
       timestamp: now,
       activeWatchers,
@@ -585,9 +821,13 @@ export default async function handler(req, res) {
     };
 
     entry.locationData = hwLocation;
+    entry.fetchedAt = now;
     busTelemetryMemoryCache.set(cacheKey, entry);
     return res.status(200).json(hwLocation);
   } catch {
+    entry.locationData = null;
+    entry.fetchedAt = now;
+    busTelemetryMemoryCache.set(cacheKey, entry);
     return res.status(404).json({
       error: 'Live location unavailable',
       isTracking: false,

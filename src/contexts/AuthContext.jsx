@@ -53,6 +53,7 @@ export function AuthProvider({ children }) {
   const [ownerLoading, setOwnerLoading] = useState(isOwnerFirebaseConfigured);
 
   const profileUnsubRef = useRef(null);
+  const claimSyncThrottleRef = useRef(new Map()); // sig -> lastRefreshMs
 
   const clearSessionState = () => {
     setProfile(null);
@@ -68,6 +69,66 @@ export function AuthProvider({ children }) {
     localStorage.removeItem('ownerName');
   };
 
+  const syncTokenClaimsWithProfile = async (fbUser, profileData) => {
+    if (!fbUser || !profileData) return true;
+
+    const resolvedRole = String(profileData.role || 'student').toLowerCase().trim();
+    const resolvedStatus = String(profileData.status || 'Active').trim();
+    const profileRevoked =
+      profileData.revoked === true ||
+      resolvedRole === 'revoked' ||
+      resolvedStatus === 'Terminated' ||
+      resolvedStatus === 'Suspended';
+
+    if (profileRevoked) {
+      clearSessionState();
+      await firebaseSignOut(auth).catch(() => {});
+      return false;
+    }
+
+    try {
+      const tokenRes = await fbUser.getIdTokenResult();
+      const claims = tokenRes?.claims || {};
+      const claimRole = claims.role != null ? String(claims.role).toLowerCase().trim() : '';
+      const claimTenantId = sanitizeTenantSlug(claims.tenantId) || 'default';
+      const claimAssignedBusId = claims.assignedBusId ? String(claims.assignedBusId).trim() : null;
+      const claimRevoked = claims.revoked === true;
+
+      const profileTenantId = sanitizeTenantSlug(profileData.tenantId) || 'default';
+      const rawProfileBusId = profileData.assignedBusId ? String(profileData.assignedBusId).trim() : null;
+      const hasBusNumberHint = Boolean(
+        profileData.assignedBus || profileData.assignedBusNumber || profileData.busNumber
+      );
+
+      const roleDrifted = !claimRole || claimRole !== resolvedRole;
+      const tenantDrifted = claims.tenantId == null || claimTenantId !== profileTenantId;
+      const busDrifted =
+        rawProfileBusId !== null
+          ? claimAssignedBusId !== rawProfileBusId
+          : (!hasBusNumberHint && claimAssignedBusId !== null);
+      const revokedDrifted = claimRevoked !== false;
+
+      if (roleDrifted || tenantDrifted || busDrifted || revokedDrifted) {
+        const signature = `${fbUser.uid}|${resolvedRole}|${profileTenantId}|${rawProfileBusId || ''}|0`;
+        const now = Date.now();
+        const lastRefreshAt = claimSyncThrottleRef.current.get(signature) || 0;
+        if (now - lastRefreshAt >= 15000) {
+          claimSyncThrottleRef.current.set(signature, now);
+          if (claimSyncThrottleRef.current.size > 20) {
+            for (const [k, ts] of claimSyncThrottleRef.current.entries()) {
+              if (now - ts >= 60000) claimSyncThrottleRef.current.delete(k);
+            }
+          }
+          await fbUser.getIdToken(true).catch(() => {});
+        }
+      }
+    } catch {
+      // ignore transient ID token check errors
+    }
+
+    return true;
+  };
+
   const applyVerifiedProfile = (data, email) => {
     if (!data) {
       clearSessionState();
@@ -76,7 +137,7 @@ export function AuthProvider({ children }) {
 
     const resolvedRole = String(data.role || 'student').toLowerCase().trim();
     const status = String(data.status || 'Active').trim();
-    if (resolvedRole === 'revoked' || status === 'Terminated' || status === 'Suspended') {
+    if (data.revoked === true || resolvedRole === 'revoked' || status === 'Terminated' || status === 'Suspended') {
       clearSessionState();
       firebaseSignOut(auth).catch(() => {});
       return;
@@ -131,81 +192,93 @@ export function AuthProvider({ children }) {
         setCurrentUser(user);
         const email = user.email ? user.email.toLowerCase().trim() : '';
 
-        try {
-          const userDocRef = doc(db, 'users', email);
-          let userDocSnap = await getDoc(userDocRef);
-          let data = null;
-          let liveRef = userDocRef;
+        let fallbackChecked = false;
+        const userDocRef = doc(db, 'users', email);
 
-          if (userDocSnap.exists()) {
-            data = userDocSnap.data();
-          } else {
-            let studentDocRef = doc(db, 'students', email);
-            let studentDocSnap = await getDoc(studentDocRef);
-            let inferredTenant = 'default';
-
-            if (!studentDocSnap.exists() && tenantKey && tenantKey !== 'default') {
-              const tenantStudentRef = doc(db, 'tenants', tenantKey, 'students', email);
-              const tenantStudentSnap = await getDoc(tenantStudentRef);
-              if (tenantStudentSnap.exists()) {
-                studentDocRef = tenantStudentRef;
-                studentDocSnap = tenantStudentSnap;
-                inferredTenant = tenantKey;
+        // Attach onSnapshot directly to deliver initial read + live updates (avoids duplicate getDoc + onSnapshot read)
+        profileUnsubRef.current = onSnapshot(
+          userDocRef,
+          async (userDocSnap) => {
+            if (userDocSnap.exists()) {
+              const liveData = { ...userDocSnap.data() };
+              const allowed = await syncTokenClaimsWithProfile(user, liveData);
+              if (allowed) {
+                applyVerifiedProfile(liveData, email);
               }
+              setLoading(false);
+              return;
             }
 
-            if (studentDocSnap.exists()) {
-              const sData = studentDocSnap.data();
-              inferredTenant = sanitizeTenantSlug(sData.tenantId || inferredTenant) || 'default';
-              data = { ...sData, email, role: 'student', tenantId: inferredTenant };
-              liveRef = studentDocRef;
-              try {
-                await setDoc(
-                  userDocRef,
-                  {
-                    name: sData.name || email.split('@')[0],
-                    email,
-                    role: 'student',
-                    status: sData.status || 'Active',
-                    tenantId: inferredTenant
-                  },
-                  { merge: true }
-                );
-              } catch (syncErr) {
-                console.warn('[AuthContext] Non-blocking user doc sync notice:', syncErr);
-              }
+            if (fallbackChecked) {
+              clearSessionState();
+              setLoading(false);
+              return;
             }
-          }
+            fallbackChecked = true;
 
-          if (data) {
-            applyVerifiedProfile(data, email);
+            try {
+              let studentDocRef = doc(db, 'students', email);
+              let studentDocSnap = await getDoc(studentDocRef);
+              let inferredTenant = 'default';
 
-            profileUnsubRef.current = onSnapshot(
-              liveRef,
-              (liveSnap) => {
-                if (liveSnap.exists()) {
-                  applyVerifiedProfile({ ...liveSnap.data() }, email);
-                } else {
-                  clearSessionState();
+              if (!studentDocSnap.exists() && tenantKey && tenantKey !== 'default') {
+                const tenantStudentRef = doc(db, 'tenants', tenantKey, 'students', email);
+                const tenantStudentSnap = await getDoc(tenantStudentRef);
+                if (tenantStudentSnap.exists()) {
+                  studentDocRef = tenantStudentRef;
+                  studentDocSnap = tenantStudentSnap;
+                  inferredTenant = tenantKey;
                 }
-              },
-              (err) => {
-                console.warn('[AuthContext] Live profile listener notice:', err);
               }
-            );
-          } else {
-            console.warn(`[AuthContext] No verified Firestore profile found for: ${email}`);
-            clearSessionState();
+
+              if (studentDocSnap.exists()) {
+                const sData = studentDocSnap.data();
+                inferredTenant = sanitizeTenantSlug(sData.tenantId || inferredTenant) || 'default';
+                const resolvedData = { ...sData, email, role: 'student', tenantId: inferredTenant };
+                const allowed = await syncTokenClaimsWithProfile(user, resolvedData);
+                if (allowed) {
+                  applyVerifiedProfile(resolvedData, email);
+                }
+                setLoading(false);
+
+                if (allowed) {
+                  try {
+                    await setDoc(
+                      userDocRef,
+                      {
+                        name: sData.name || email.split('@')[0],
+                        email,
+                        role: 'student',
+                        status: sData.status || 'Active',
+                        tenantId: inferredTenant
+                      },
+                      { merge: true }
+                    );
+                  } catch (syncErr) {
+                    console.warn('[AuthContext] Non-blocking user doc sync notice:', syncErr);
+                  }
+                }
+              } else {
+                console.warn(`[AuthContext] No verified Firestore profile found for: ${email}`);
+                clearSessionState();
+                setLoading(false);
+              }
+            } catch (e) {
+              console.error('[AuthContext] Failed to retrieve user profile from Firestore:', e);
+              clearSessionState();
+              setLoading(false);
+            }
+          },
+          (err) => {
+            console.warn('[AuthContext] Live profile listener notice:', err);
+            setLoading(false);
           }
-        } catch (e) {
-          console.error('[AuthContext] Failed to retrieve user profile from Firestore:', e);
-          clearSessionState();
-        }
+        );
       } else {
         setCurrentUser(null);
         clearSessionState();
+        setLoading(false);
       }
-      setLoading(false);
     });
 
     return () => {

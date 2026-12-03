@@ -12,7 +12,6 @@ import {
   subscribeToBus,
   subscribeToBuses,
   getStudentTripsCount,
-  pollCachedBusLocation,
   getBusTrackingHealth
 } from '../../services/transit';
 import { subscribeToNotifications } from '../../services/communications';
@@ -25,7 +24,6 @@ export function StudentDashboard() {
   const { profile } = useAuth();
   const { branding } = useTenant();
   const [assignedBus, setAssignedBus] = useState(null);
-  const [cachedBusTelemetry, setCachedBusTelemetry] = useState(null);
   const [nowTick, setNowTick] = useState(Date.now());
   const [notifications, setNotifications] = useState([]);
   const [tripsCount, setTripsCount] = useState(0);
@@ -59,24 +57,6 @@ export function StudentDashboard() {
       return () => unsub();
     }
   }, [profile?.assignedBusId, profile?.assignedBusNumber, profile?.busNumber]);
-
-  const pollBusKey = assignedBus?.id || profile?.assignedBusId || '';
-  useEffect(() => {
-    if (!pollBusKey) return;
-    let isMounted = true;
-    const fetchLiveCache = async () => {
-      const data = await pollCachedBusLocation(pollBusKey, false);
-      if (isMounted && data && data.timestamp != null) {
-        setCachedBusTelemetry(data);
-      }
-    };
-    fetchLiveCache();
-    const timer = setInterval(fetchLiveCache, 15000);
-    return () => {
-      isMounted = false;
-      clearInterval(timer);
-    };
-  }, [pollBusKey]);
 
   useEffect(() => {
     const unsub = subscribeToNotifications((list) => {
@@ -209,24 +189,7 @@ export function StudentDashboard() {
         </div>
 
         {assignedBus ? (() => {
-          const cachedMatches =
-            cachedBusTelemetry &&
-            (cachedBusTelemetry.busId === assignedBus.id || cachedBusTelemetry.busId === assignedBus.number) &&
-            cachedBusTelemetry.timestamp >= (assignedBus.lastUpdated || 0);
-          const effectiveBus = cachedMatches
-            ? {
-                ...assignedBus,
-                ...(cachedBusTelemetry.lat != null && cachedBusTelemetry.lng != null
-                  ? { location: { lat: cachedBusTelemetry.lat, lng: cachedBusTelemetry.lng } }
-                  : {}),
-                speed: cachedBusTelemetry.speed ?? assignedBus.speed,
-                isTracking: cachedBusTelemetry.isTracking !== undefined
-                  ? Boolean(cachedBusTelemetry.isTracking)
-                  : true,
-                lastUpdated: cachedBusTelemetry.timestamp,
-                activeWatchers: cachedBusTelemetry.activeWatchers ?? assignedBus.activeWatchers
-              }
-            : assignedBus;
+          const effectiveBus = assignedBus;
           void nowTick;
           const busHealth = getBusTrackingHealth(effectiveBus, 110);
           const isBusLive = busHealth.isLive;

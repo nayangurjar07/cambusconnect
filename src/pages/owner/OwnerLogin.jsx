@@ -126,7 +126,7 @@ export function OwnerLogin() {
                     Dedicated Owner Firebase Not Connected Yet
                   </h2>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    The Owner Portal is intentionally isolated from existing campus Firebases (such as IIST).
+                    The Owner Portal is intentionally isolated from campus Firebases.
                     No new institutes or owner credentials will be written into your existing campus Firebase.
                   </p>
                 </div>

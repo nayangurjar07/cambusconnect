@@ -1,35 +1,48 @@
 // src/pages/admin/Dashboard.jsx
 import React, { useState, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   Radio, Users, AlertTriangle, Bus, Route as RouteIcon,
-  Clock, QrCode, Bell, LifeBuoy, Settings, ChevronDown
+  Clock, QrCode, Bell, LifeBuoy, Settings, ChevronDown,
+  Map as MapIcon, ChevronRight
 } from 'lucide-react';
+import { rtdb } from '../../config/firebase';
 import {
   subscribeToBuses,
+  subscribeToRoutes,
   getBusesTrackingSummary,
-  pollCachedBusLocation
+  subscribeToAllLiveBusesRTDB,
+  pollAllCachedBusLocations,
+  mergeBusWithTelemetry,
+  getFleetMotionState,
+  getNearestRouteStop,
+  formatTelemetryDateTime
 } from '../../services/transit';
 import { subscribeToStaff } from '../../services/workforce';
-import FleetMap from '../../components/domain/FleetMap';
+import TransitMap from '../../components/TransitMap';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { Card, CardBody } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
+import { Modal } from '../../components/ui/Modal';
 
 export function AdminDashboard() {
   const navigate = useNavigate();
   const [buses, setBuses] = useState([]);
+  const [routes, setRoutes] = useState([]);
   const [staff, setStaff] = useState([]);
   const [cachedByBus, setCachedByBus] = useState({});
   const [nowTick, setNowTick] = useState(Date.now());
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [mapModalBusId, setMapModalBusId] = useState(null);
 
   useEffect(() => {
     const unsubBuses = subscribeToBuses(setBuses);
+    const unsubRoutes = subscribeToRoutes(setRoutes);
     const unsubStaff = subscribeToStaff(setStaff);
     return () => {
       unsubBuses();
+      unsubRoutes();
       unsubStaff();
     };
   }, []);
@@ -39,63 +52,85 @@ export function AdminDashboard() {
     return () => clearInterval(timer);
   }, []);
 
-  const busPollKey = useMemo(() => buses.map((b) => b.id).sort().join(','), [buses]);
   useEffect(() => {
-    const ids = busPollKey ? busPollKey.split(',') : [];
-    if (ids.length === 0) return;
-    let active = true;
-
-    const refreshFleetCache = async () => {
-      const results = await Promise.all(
-        ids.map(async (id) => {
-          const cached = await pollCachedBusLocation(id, false);
-          return [id, cached];
-        })
-      );
-      if (!active) return;
-      setCachedByBus((prev) => {
-        const next = { ...prev };
-        results.forEach(([id, cached]) => {
-          if (cached && cached.timestamp != null) {
-            next[id] = cached;
-          }
-        });
-        return next;
+    if (rtdb) {
+      const unsubRtdb = subscribeToAllLiveBusesRTDB((liveMap) => {
+        setCachedByBus(liveMap || {});
       });
+      return () => unsubRtdb();
+    }
+
+    let active = true;
+    const refreshFleetBatch = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const fleetMap = await pollAllCachedBusLocations();
+      if (active && fleetMap) {
+        setCachedByBus(fleetMap);
+      }
     };
 
-    refreshFleetCache();
-    const timer = setInterval(refreshFleetCache, 15000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') refreshFleetBatch();
+    };
+
+    refreshFleetBatch();
+    const timer = setInterval(refreshFleetBatch, 20000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
     return () => {
       active = false;
       clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
     };
-  }, [busPollKey]);
+  }, []);
 
   const enrichedBuses = useMemo(() => {
+    void nowTick;
     return buses.map((b) => {
-      const cached = cachedByBus[b.id];
-      const baseUpdated = typeof b.lastUpdated === 'number'
-        ? b.lastUpdated
-        : (b.updatedAt?.toMillis ? b.updatedAt.toMillis() : 0);
-      if (cached && cached.timestamp > baseUpdated) {
-        return {
-          ...b,
-          ...(cached.lat != null && cached.lng != null ? { location: { lat: cached.lat, lng: cached.lng } } : {}),
-          speed: cached.speed ?? b.speed,
-          isTracking: cached.isTracking !== undefined ? Boolean(cached.isTracking) : true,
-          lastUpdated: cached.timestamp,
-          activeWatchers: cached.activeWatchers ?? b.activeWatchers
-        };
-      }
-      return b;
+      const merged = mergeBusWithTelemetry(b, cachedByBus);
+      const motion = getFleetMotionState(merged);
+      const nearestStop = motion.hasGps ? getNearestRouteStop(merged, routes) : null;
+      return {
+        ...merged,
+        trackingHealth: motion.health,
+        motion,
+        nearestStop,
+        formattedUpdate: formatTelemetryDateTime(merged)
+      };
     });
-  }, [buses, cachedByBus]);
+  }, [buses, cachedByBus, routes, nowTick]);
 
   const trackingSummary = useMemo(() => {
     void nowTick;
     return getBusesTrackingSummary(enrichedBuses, 110);
   }, [enrichedBuses, nowTick]);
+
+  const snapshotStats = useMemo(() => {
+    let moving = 0;
+    let stopped = 0;
+    let offline = 0;
+    enrichedBuses.forEach((b) => {
+      if (b.motion.code === 'MOVING') moving += 1;
+      else if (b.motion.code === 'STOPPED') stopped += 1;
+      else offline += 1;
+    });
+    const topFive = [...enrichedBuses]
+      .sort((a, b) => {
+        const order = { MOVING: 0, STOPPED: 1, OFFLINE: 2 };
+        return (order[a.motion.code] ?? 3) - (order[b.motion.code] ?? 3);
+      })
+      .slice(0, 5);
+    return { moving, stopped, offline, topFive };
+  }, [enrichedBuses]);
+
+  const activeMapBus = useMemo(
+    () => (mapModalBusId ? enrichedBuses.find((b) => b.id === mapModalBusId) || null : null),
+    [mapModalBusId, enrichedBuses]
+  );
 
   const activeCrewCount = useMemo(
     () => staff.filter((s) => s.status !== 'Terminated' && (s.role === 'driver' || s.role === 'conductor')).length,
@@ -124,7 +159,7 @@ export function AdminDashboard() {
       {/* Command Header */}
       <PageHeader
         title="Fleet Dispatch Overview"
-        subtitle="Central transit operations command, real-time telemetry health, and occupancy monitoring"
+        subtitle="Central transit operations command, live vehicle motion health, and occupancy monitoring"
         badge={
           <Badge
             variant={trackingSummary.liveCount > 0 ? 'success' : (trackingSummary.total === 0 ? 'neutral' : 'warning')}
@@ -192,7 +227,7 @@ export function AdminDashboard() {
         )}
       </div>
 
-      {/* Prominent Alert Banner if Any Bus Live Location is Unavailable */}
+      {/* Offline Signal Banner */}
       {trackingSummary.hasUnavailableBuses && (
         <div className="bg-rose-50 border border-rose-300 rounded-2xl p-3.5 sm:p-4 text-rose-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
           <div className="flex items-start gap-3 min-w-0">
@@ -210,7 +245,7 @@ export function AdminDashboard() {
               </div>
               <p className="text-xs sm:text-sm mt-1 text-slate-800 break-words">
                 No active GPS signal received for:{' '}
-                <strong className="text-rose-950 font-bold">
+                <strong className="text-rose-950 font-bold font-mono">
                   {trackingSummary.unavailableBuses.map((b) => `Bus #${b.number}`).join(', ')}
                 </strong>
               </p>
@@ -222,7 +257,7 @@ export function AdminDashboard() {
             onClick={() => navigate('/admin/track')}
             className="w-full sm:w-auto shrink-0"
           >
-            Inspect Missing Buses →
+            Inspect Fleet Roster →
           </Button>
         </div>
       )}
@@ -232,85 +267,135 @@ export function AdminDashboard() {
         <Card>
           <CardBody className="p-3.5 sm:p-4">
             <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-400 block truncate">Total Fleet</span>
-            <p className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 mt-1">{trackingSummary.total}</p>
+            <p className="text-xl sm:text-2xl font-bold font-mono text-slate-900 mt-1">{trackingSummary.total}</p>
             <span className="text-[11px] sm:text-xs text-slate-400 block truncate">Registered vehicles</span>
           </CardBody>
         </Card>
 
         <Card>
           <CardBody className="p-3.5 sm:p-4">
-            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-emerald-600 block truncate">Broadcasting Live</span>
-            <p className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 mt-1">
-              {trackingSummary.liveCount}
+            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-emerald-600 block truncate">Moving Live</span>
+            <p className="text-xl sm:text-2xl font-bold font-mono text-emerald-600 mt-1">
+              {snapshotStats.moving}
             </p>
-            <span className="text-[11px] sm:text-xs text-slate-400 block truncate">Active GPS fixes</span>
+            <span className="text-[11px] sm:text-xs text-slate-400 block truncate">Active GPS &gt; 2 km/h</span>
           </CardBody>
         </Card>
 
         <Card>
           <CardBody className="p-3.5 sm:p-4">
-            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-rose-600 block truncate">Unavailable</span>
-            <p className="text-xl sm:text-2xl font-bold tabular-nums text-rose-600 mt-1">
-              {trackingSummary.unavailableCount}
+            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-amber-600 block truncate">Stopped / Offline</span>
+            <p className="text-xl sm:text-2xl font-bold font-mono text-slate-800 mt-1">
+              {snapshotStats.stopped + snapshotStats.offline}
             </p>
-            <span className="text-[11px] sm:text-xs text-slate-400 block truncate">Offline / Never started</span>
+            <span className="text-[11px] sm:text-xs text-slate-400 block truncate">
+              {snapshotStats.stopped} stopped · {snapshotStats.offline} offline
+            </span>
           </CardBody>
         </Card>
 
         <Card>
           <CardBody className="p-3.5 sm:p-4">
             <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-400 block truncate">Riders / Crew</span>
-            <p className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 mt-1 truncate">
+            <p className="text-xl sm:text-2xl font-bold font-mono text-slate-900 mt-1 truncate">
               {totalBoarded}{' '}
-              <span className="text-xs sm:text-sm font-normal text-slate-400">pax · {activeCrewCount} crew</span>
+              <span className="text-xs sm:text-sm font-sans font-normal text-slate-400">pax · {activeCrewCount} crew</span>
             </p>
             <span className="text-[11px] sm:text-xs text-slate-400 block truncate">Live verified passengers</span>
           </CardBody>
         </Card>
       </div>
 
-      {/* Live Map Preview + Fleet Status Table */}
+      {/* Live Fleet Snapshot Card + Bus Signal & Broadcaster Status */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col min-h-[300px] sm:min-h-[400px] shadow-xs">
-          <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between gap-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-700 truncate">
-              Live Fleet Telemetry Map
-            </span>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => navigate('/admin/track')}
-              className="shrink-0"
+        <Card className="lg:col-span-7 overflow-hidden flex flex-col">
+          <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-800 truncate">
+                Live Fleet Snapshot
+              </span>
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <Badge variant="success" dot>{snapshotStats.moving} Moving</Badge>
+                <Badge variant="warning">{snapshotStats.stopped} Stopped</Badge>
+              </div>
+            </div>
+            <Link
+              to="/admin/track"
+              className="text-xs font-bold text-blue-600 hover:text-blue-700 inline-flex items-center gap-0.5 shrink-0 no-underline"
             >
-              Full Screen →
-            </Button>
+              View All Buses <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
-          <div className="flex-1 min-h-[260px] sm:min-h-[350px]">
-            <FleetMap buses={enrichedBuses} />
-          </div>
-        </div>
 
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col shadow-xs">
+          <div className="divide-y divide-slate-100 flex-1">
+            {snapshotStats.topFive.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                No vehicles registered yet.
+              </div>
+            ) : (
+              snapshotStats.topFive.map((bus) => (
+                <div
+                  key={bus.id}
+                  className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-bold text-sm text-slate-900">
+                        Bus {bus.number}
+                      </span>
+                      {bus.registrationNumber && (
+                        <span className="font-mono text-[11px] text-slate-500">
+                          {bus.registrationNumber}
+                        </span>
+                      )}
+                      <Badge variant={bus.motion.variant} dot>
+                        {bus.motion.label}
+                      </Badge>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      {bus.route || 'No Route'} ·{' '}
+                      <span className="font-mono">
+                        {bus.motion.code === 'OFFLINE' ? '0' : (Number(bus.speed) || 0)} km/h
+                      </span>
+                      {bus.nearestStop ? ` · ${bus.nearestStop.label}` : ''}
+                    </div>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    icon={MapIcon}
+                    onClick={() => setMapModalBusId(bus.id)}
+                    className="shrink-0"
+                  >
+                    Map
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
+        </Card>
+
+        <Card className="lg:col-span-5 overflow-hidden flex flex-col">
           <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-700 truncate">
               Bus Signal &amp; Broadcaster Status
             </span>
-            <Badge variant="neutral" className="shrink-0">{enrichedBuses.length} tracked</Badge>
+            <Badge variant="neutral" className="shrink-0 font-mono">{enrichedBuses.length} tracked</Badge>
           </div>
-          <div className="divide-y divide-slate-100 overflow-y-auto max-h-[350px]">
+          <div className="divide-y divide-slate-100 overflow-y-auto max-h-[360px]">
             {[...trackingSummary.unavailableBuses, ...trackingSummary.liveBuses].map((bus) => {
               const health = bus.trackingHealth;
               return (
                 <div key={bus.id} className="p-3 sm:p-3.5 flex items-center justify-between gap-2 text-xs hover:bg-slate-50/80 transition-colors">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-2">
-                      <span className="font-bold text-sm text-slate-900">
+                      <span className="font-mono font-bold text-sm text-slate-900">
                         Bus #{bus.number}
                       </span>
                       <span className="text-slate-500 truncate">{bus.route || 'No Route'}</span>
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                      {health.broadcasterLabel} · {health.lastSeenText}
+                      {health.broadcasterLabel} · <span className="font-mono">{bus.formattedUpdate}</span>
                     </div>
                   </div>
                   <Badge variant={health.isLive ? 'success' : 'danger'} dot className="text-[10px] shrink-0">
@@ -319,9 +404,50 @@ export function AdminDashboard() {
                 </div>
               );
             })}
+            {enrichedBuses.length === 0 && (
+              <div className="py-10 text-center text-xs text-slate-400">
+                No vehicles registered.
+              </div>
+            )}
           </div>
-        </div>
+        </Card>
       </div>
+
+      {/* On-Demand Map Modal (0 <TransitMap /> instances mounted until user clicks Map) */}
+      <Modal
+        isOpen={Boolean(activeMapBus)}
+        onClose={() => setMapModalBusId(null)}
+        size="xl"
+        title={activeMapBus ? `Live Bus Map — Bus ${activeMapBus.number}` : 'Live Bus Map'}
+        subtitle={
+          activeMapBus
+            ? `${activeMapBus.registrationNumber ? activeMapBus.registrationNumber + ' · ' : ''}${activeMapBus.route || 'Campus Route'}`
+            : ''
+        }
+      >
+        {activeMapBus && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2.5">
+                <Badge variant={activeMapBus.motion.variant} dot>{activeMapBus.motion.label}</Badge>
+                <span className="font-mono font-bold text-slate-800">
+                  {activeMapBus.motion.code === 'OFFLINE' ? '0' : (Number(activeMapBus.speed) || 0)} km/h
+                </span>
+              </div>
+              <span className="font-mono text-[11px] text-slate-500">
+                Updated: {activeMapBus.formattedUpdate}
+              </span>
+            </div>
+            <div className="h-[380px] sm:h-[440px]">
+              <TransitMap
+                buses={[activeMapBus]}
+                selectedBusId={activeMapBus.id}
+                singleBusMode
+              />
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

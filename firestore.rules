@@ -27,33 +27,54 @@ service cloud.firestore {
       );
     }
 
-    function userExists() {
+    function hasRoleClaim() {
       return isAuthenticated() &&
-             (exists(/databases/$(database)/documents/users/$(callerEmail())) ||
-              exists(/databases/$(database)/documents/users/$(callerEmailLower())) ||
-              exists(/databases/$(database)/documents/students/$(callerEmail())) ||
-              exists(/databases/$(database)/documents/students/$(callerEmailLower())));
+             ('role' in request.auth.token) &&
+             request.auth.token.role != null &&
+             request.auth.token.role is string &&
+             request.auth.token.role != '';
+    }
+
+    function fallbackUserExists() {
+      return exists(/databases/$(database)/documents/users/$(callerEmailLower()));
+    }
+
+    function fallbackStudentExists() {
+      return exists(/databases/$(database)/documents/students/$(callerEmailLower()));
+    }
+
+    function userExists() {
+      return isAuthenticated() && (fallbackUserExists() || fallbackStudentExists());
     }
 
     function getUserData() {
-      return exists(/databases/$(database)/documents/users/$(callerEmail()))
-        ? get(/databases/$(database)/documents/users/$(callerEmail())).data
-        : (exists(/databases/$(database)/documents/users/$(callerEmailLower()))
-          ? get(/databases/$(database)/documents/users/$(callerEmailLower())).data
-          : (exists(/databases/$(database)/documents/students/$(callerEmail()))
-            ? get(/databases/$(database)/documents/students/$(callerEmail())).data
-            : get(/databases/$(database)/documents/students/$(callerEmailLower())).data));
+      return fallbackUserExists()
+        ? get(/databases/$(database)/documents/users/$(callerEmailLower())).data
+        : get(/databases/$(database)/documents/students/$(callerEmailLower())).data;
     }
 
     function callerRole() {
-      return userExists() ? getUserData().get('role', 'student').lower() : '';
+      return hasRoleClaim()
+        ? request.auth.token.role.lower()
+        : (userExists() ? getUserData().get('role', 'student').lower() : '');
     }
 
     function isNotRevoked() {
-      return userExists() &&
-             callerRole() != 'revoked' &&
-             getUserData().get('status', 'Active') != 'Terminated' &&
-             getUserData().get('status', 'Active') != 'Suspended';
+      return isAuthenticated() && (
+        hasRoleClaim()
+          ? (
+              request.auth.token.revoked != true &&
+              callerRole() != '' &&
+              callerRole() != 'revoked'
+            )
+          : (
+              userExists() &&
+              callerRole() != '' &&
+              callerRole() != 'revoked' &&
+              getUserData().get('status', 'Active') != 'Terminated' &&
+              getUserData().get('status', 'Active') != 'Suspended'
+            )
+      );
     }
 
     function isAuthorizedUser() {
@@ -68,12 +89,37 @@ service cloud.firestore {
       return isAuthorizedUser() && (callerRole() in ['admin', 'superadmin', 'owner']);
     }
 
-    function isDriverOrConductor() {
+    function isDriver() {
       return isAuthorizedUser() && (callerRole() in ['driver', 'conductor']);
     }
 
+    function isDriverOrConductor() {
+      return isDriver();
+    }
+
     function callerTenant() {
-      return userExists() ? getUserData().get('tenantId', 'default') : 'default';
+      return hasRoleClaim()
+        ? (
+            ('tenantId' in request.auth.token &&
+             request.auth.token.tenantId != null &&
+             request.auth.token.tenantId is string &&
+             request.auth.token.tenantId != '')
+              ? request.auth.token.tenantId
+              : 'default'
+          )
+        : (userExists() ? getUserData().get('tenantId', 'default') : 'default');
+    }
+
+    function callerAssignedBusId() {
+      return hasRoleClaim()
+        ? (
+            ('assignedBusId' in request.auth.token &&
+             request.auth.token.assignedBusId != null &&
+             request.auth.token.assignedBusId is string)
+              ? request.auth.token.assignedBusId
+              : ''
+          )
+        : (userExists() ? getUserData().get('assignedBusId', '') : '');
     }
 
     function sameTenant(data) {
@@ -123,7 +169,7 @@ service cloud.firestore {
         busData.get('driverEmail', '') == callerEmailLower() ||
         busData.get('conductorEmail', '') == callerEmail() ||
         busData.get('conductorEmail', '') == callerEmailLower() ||
-        getUserData().get('assignedBusId', '') == busId
+        callerAssignedBusId() == busId
       );
     }
 

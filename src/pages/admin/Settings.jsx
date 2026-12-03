@@ -8,6 +8,10 @@ import { useTenant } from '../../contexts/TenantContext';
 import { useToast } from '../../contexts/ToastContext';
 import { saveTenantSettings, buildSubdomainUrls } from '../../services/tenants';
 import {
+  DEFAULT_LEAFLET_TILE_URL,
+  resolveMapProvider
+} from '../../utils/configVersionCache';
+import {
   auth,
   db,
   doc,
@@ -42,6 +46,25 @@ export function AdminSettings() {
   );
   const [autoVerify, setAutoVerify] = useState(
     () => tenant?.settings?.autoVerifyBoardings ?? localStorage.getItem('auto_verify_boardings') !== 'false'
+  );
+
+  // Per-Tenant Map Configuration State (stored in settings/campusProfile)
+  const [mapProvider, setMapProvider] = useState(
+    () => resolveMapProvider(tenant?.settings?.mapProvider || tenant?.mapProvider)
+  );
+  const [tileUrl, setTileUrl] = useState(
+    () => tenant?.settings?.tileUrl || tenant?.tileUrl || DEFAULT_LEAFLET_TILE_URL
+  );
+  const [mapLat, setMapLat] = useState(() => {
+    const lat = tenant?.mapCenter?.lat ?? tenant?.campusCenter?.lat;
+    return lat != null ? String(lat) : '';
+  });
+  const [mapLng, setMapLng] = useState(() => {
+    const lng = tenant?.mapCenter?.lng ?? tenant?.campusCenter?.lng;
+    return lng != null ? String(lng) : '';
+  });
+  const [defaultZoom, setDefaultZoom] = useState(
+    () => String(tenant?.settings?.defaultZoom ?? tenant?.defaultZoom ?? 13)
   );
 
   // Per-Tenant GPS Hardware State
@@ -131,6 +154,13 @@ export function AdminSettings() {
     if (typeof tenant?.settings?.autoVerifyBoardings === 'boolean') {
       setAutoVerify(tenant.settings.autoVerifyBoardings);
     }
+    setMapProvider(resolveMapProvider(tenant?.settings?.mapProvider || tenant?.mapProvider));
+    setTileUrl(tenant?.settings?.tileUrl || tenant?.tileUrl || DEFAULT_LEAFLET_TILE_URL);
+    const centerLat = tenant?.mapCenter?.lat ?? tenant?.campusCenter?.lat;
+    const centerLng = tenant?.mapCenter?.lng ?? tenant?.campusCenter?.lng;
+    setMapLat(centerLat != null ? String(centerLat) : '');
+    setMapLng(centerLng != null ? String(centerLng) : '');
+    setDefaultZoom(String(tenant?.settings?.defaultZoom ?? tenant?.defaultZoom ?? 13));
   }, [tenant]);
 
   const activeSubdomainInfo = buildSubdomainUrls(tenantKey);
@@ -140,6 +170,20 @@ export function AdminSettings() {
     setSaving(true);
 
     try {
+      const parsedLat = Number(mapLat);
+      const parsedLng = Number(mapLng);
+      const parsedZoom = Number(defaultZoom) || 13;
+      const validCenter =
+        Number.isFinite(parsedLat) &&
+        Number.isFinite(parsedLng) &&
+        !(parsedLat === 0 && parsedLng === 0) &&
+        parsedLat >= -90 &&
+        parsedLat <= 90 &&
+        parsedLng >= -180 &&
+        parsedLng <= 180
+          ? { lat: parsedLat, lng: parsedLng }
+          : null;
+
       await saveTenantSettings(tenantKey, {
         name: instituteName.trim(),
         shortName: shortName.trim(),
@@ -147,13 +191,27 @@ export function AdminSettings() {
         logoUrl: tenant?.branding?.logoUrl || '',
         telemetryIntervalSec: telemetryInterval,
         passLockoutMinutes: lockoutMinutes,
-        autoVerifyBoardings: autoVerify
+        autoVerifyBoardings: autoVerify,
+        mapProvider,
+        tileUrl: tileUrl.trim() || DEFAULT_LEAFLET_TILE_URL,
+        mapLat: validCenter ? validCenter.lat : undefined,
+        mapLng: validCenter ? validCenter.lng : undefined,
+        defaultZoom: parsedZoom
       });
 
       if (updateTenantBranding) {
         updateTenantBranding({
           name: instituteName.trim(),
           shortName: shortName.trim(),
+          mapProvider,
+          tileUrl: tileUrl.trim() || DEFAULT_LEAFLET_TILE_URL,
+          defaultZoom: parsedZoom,
+          ...(validCenter ? { mapCenter: validCenter } : {}),
+          settings: {
+            mapProvider,
+            tileUrl: tileUrl.trim() || DEFAULT_LEAFLET_TILE_URL,
+            defaultZoom: parsedZoom
+          },
           colors: {
             ...tenant?.branding?.colors,
             primary: primaryColor
@@ -348,6 +406,83 @@ export function AdminSettings() {
                   <div className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${autoVerify ? 'translate-x-5' : 'translate-x-0'}`} />
                 </button>
               </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">Campus Map Viewport &amp; Provider</h4>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Configure campus default coordinates, zoom, and Google Maps or zero-cost OpenStreetMap rendering.</p>
+                </div>
+                <Badge variant={mapProvider === 'leaflet' ? 'success' : 'primary'}>
+                  {mapProvider === 'leaflet' ? 'Leaflet Free' : 'Google Maps'}
+                </Badge>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">Map Provider</label>
+                  <select
+                    value={mapProvider}
+                    onChange={(e) => setMapProvider(e.target.value)}
+                    className="w-full px-3.5 sm:px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-base sm:text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  >
+                    <option value="google">Google Maps (Active API Key)</option>
+                    <option value="leaflet">Leaflet Free (OpenStreetMap / CARTO)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">Default Zoom (1–19)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="19"
+                    value={defaultZoom}
+                    onChange={(e) => setDefaultZoom(e.target.value)}
+                    className="w-full px-3.5 sm:px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-base sm:text-xs font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">Map Center Latitude</label>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="e.g. 22.7196"
+                    value={mapLat}
+                    onChange={(e) => setMapLat(e.target.value)}
+                    className="w-full px-3.5 sm:px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-base sm:text-xs font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">Map Center Longitude</label>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="e.g. 75.8577"
+                    value={mapLng}
+                    onChange={(e) => setMapLng(e.target.value)}
+                    className="w-full px-3.5 sm:px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-base sm:text-xs font-mono font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  />
+                </div>
+              </div>
+
+              {mapProvider === 'leaflet' && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">Leaflet Raster Tile URL</label>
+                  <input
+                    type="url"
+                    value={tileUrl}
+                    onChange={(e) => setTileUrl(e.target.value)}
+                    placeholder={DEFAULT_LEAFLET_TILE_URL}
+                    className="w-full px-3.5 sm:px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="pt-3 border-t border-slate-100">

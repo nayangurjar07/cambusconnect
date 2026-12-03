@@ -164,8 +164,10 @@ export function DriverDashboard() {
     setGpsError('');
 
     if (simulationMode) {
-      const baseLat = currentBus?.location?.lat || tenant?.campusCenter?.lat || 22.7196;
-      const baseLng = currentBus?.location?.lng || tenant?.campusCenter?.lng || 75.8577;
+      const configuredLat = Number(currentBus?.location?.lat ?? tenant?.mapCenter?.lat ?? tenant?.campusCenter?.lat);
+      const configuredLng = Number(currentBus?.location?.lng ?? tenant?.mapCenter?.lng ?? tenant?.campusCenter?.lng);
+      const baseLat = Number.isFinite(configuredLat) && configuredLat !== 0 ? configuredLat : 20.5937;
+      const baseLng = Number.isFinite(configuredLng) && configuredLng !== 0 ? configuredLng : 78.9629;
       latestCoordsRef.current = { lat: baseLat, lng: baseLng, speed: 32, accuracy: 5 };
       setCoords(latestCoordsRef.current);
       setIsBroadcasting(true);

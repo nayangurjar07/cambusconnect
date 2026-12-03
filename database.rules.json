@@ -1,11 +1,37 @@
 {
   "rules": {
     "live_locations": {
-      ".read": "auth != null",
+      ".read": "auth != null && auth.token.revoked != true && (auth.token.role == 'admin' || auth.token.role == 'owner' || auth.token.role == 'superadmin')",
       "$busId": {
-        ".read": "auth != null",
-        ".write": "auth != null && newData.hasChildren(['busId', 'lat', 'lng', 'timestamp', 'activeBroadcaster']) && newData.child('lat').isNumber() && newData.child('lng').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180 && newData.child('timestamp').isNumber() && newData.child('activeBroadcaster').child('email').isString() && newData.child('activeBroadcaster').child('email').val() === auth.token.email",
-        ".validate": "newData.child('busId').isString()"
+        ".read": "auth != null && auth.token.revoked != true && (auth.token.role == 'owner' || auth.token.role == 'superadmin' || ((auth.token.role == 'admin' || auth.token.role == 'driver' || auth.token.role == 'conductor') && (!data.exists() || !data.child('tenantId').exists() || data.child('tenantId').val() == auth.token.tenantId)) || (auth.token.role == 'student' && auth.token.assignedBusId == $busId && (!data.exists() || !data.child('tenantId').exists() || data.child('tenantId').val() == auth.token.tenantId)))",
+        ".write": "auth != null && auth.token.revoked != true && ((auth.token.role == 'owner' || auth.token.role == 'superadmin') || ((auth.token.role == 'admin' || auth.token.role == 'driver' || auth.token.role == 'conductor') && (!newData.child('tenantId').exists() || newData.child('tenantId').val() == auth.token.tenantId) && (!data.exists() || !data.child('tenantId').exists() || data.child('tenantId').val() == auth.token.tenantId) && (!newData.child('activeBroadcaster').child('email').exists() || newData.child('activeBroadcaster').child('email').val() === auth.token.email)))",
+        ".validate": "(newData.hasChildren(['busId', 'lat', 'lng', 'timestamp']) && newData.child('busId').isString() && newData.child('lat').isNumber() && newData.child('lng').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180 && newData.child('timestamp').isNumber()) || (newData.hasChildren(['active', 'stoppedAt']) && newData.child('active').val() === false && newData.child('stoppedAt').isNumber())"
+      }
+    },
+    "meta": {
+      "configVersion": {
+        ".read": "auth != null && auth.token.revoked != true",
+        ".write": "auth != null && auth.token.revoked != true && (auth.token.role == 'admin' || auth.token.role == 'owner' || auth.token.role == 'superadmin')",
+        ".validate": "newData.isNumber()"
+      }
+    },
+    "tenants": {
+      "$tenantId": {
+        "meta": {
+          "configVersion": {
+            ".read": "auth != null && auth.token.revoked != true && (auth.token.role == 'owner' || auth.token.role == 'superadmin' || auth.token.tenantId == $tenantId)",
+            ".write": "auth != null && auth.token.revoked != true && (auth.token.role == 'owner' || auth.token.role == 'superadmin' || (auth.token.role == 'admin' && auth.token.tenantId == $tenantId))",
+            ".validate": "newData.isNumber()"
+          }
+        },
+        "live_locations": {
+          ".read": "auth != null && auth.token.revoked != true && (auth.token.role == 'owner' || auth.token.role == 'superadmin' || (auth.token.role == 'admin' && auth.token.tenantId == $tenantId))",
+          "$busId": {
+            ".read": "auth != null && auth.token.revoked != true && (auth.token.role == 'owner' || auth.token.role == 'superadmin' || (auth.token.tenantId == $tenantId && (auth.token.role == 'admin' || auth.token.role == 'driver' || auth.token.role == 'conductor' || (auth.token.role == 'student' && auth.token.assignedBusId == $busId))))",
+            ".write": "auth != null && auth.token.revoked != true && (auth.token.role == 'owner' || auth.token.role == 'superadmin' || (auth.token.tenantId == $tenantId && (auth.token.role == 'admin' || auth.token.role == 'driver' || auth.token.role == 'conductor') && (!newData.child('activeBroadcaster').child('email').exists() || newData.child('activeBroadcaster').child('email').val() === auth.token.email)))",
+            ".validate": "(newData.hasChildren(['busId', 'lat', 'lng', 'timestamp']) && newData.child('busId').isString() && newData.child('lat').isNumber() && newData.child('lng').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180 && newData.child('timestamp').isNumber()) || (newData.hasChildren(['active', 'stoppedAt']) && newData.child('active').val() === false && newData.child('stoppedAt').isNumber())"
+          }
+        }
       }
     },
     "$other": {

@@ -930,7 +930,7 @@ export function OwnerTenants() {
             />
             <Input
               label="Allowed Email Domains (comma-separated)"
-              placeholder="e.g. indoreinstitute.com"
+              placeholder="e.g. campus.edu"
               value={editForm.emailDomains}
               onChange={(e) => setEditForm({ ...editForm, emailDomains: e.target.value })}
               required
@@ -1261,7 +1261,7 @@ export function OwnerTenants() {
                         label="Admin Full Name"
                         name="no-autofill-link-name"
                         autoComplete="off"
-                        placeholder="e.g. IIST Admin"
+                        placeholder="e.g. Campus Admin"
                         value={newAdminForm.name}
                         onChange={(e) => setNewAdminForm({ ...newAdminForm, name: e.target.value })}
                         required
