@@ -185,7 +185,7 @@ export function AdminSettings() {
       await saveTenantSettings(tenantKey, {
         name: instituteName.trim(),
         shortName: shortName.trim(),
-        primaryColor: tenant?.branding?.colors?.primary,
+        primaryColor: '#2563eb',
         logoUrl: tenant?.branding?.logoUrl || '',
         telemetryIntervalSec: telemetryInterval,
         passLockoutMinutes: lockoutMinutes,

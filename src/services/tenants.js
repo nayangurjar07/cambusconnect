@@ -352,9 +352,7 @@ export async function provisionTenantWithAdmin(payload, ownerEmail) {
   const slug = normalizeSlug(payload.slug || shortName);
   const domainsList = sanitizeEmailDomains(payload.emailDomains || payload.domain || '');
 
-  const primaryColor = /^#[0-9A-Fa-f]{6}$/.test(String(payload.primaryColor || '').trim())
-    ? String(payload.primaryColor).trim()
-    : '#2563eb';
+  const primaryColor = '#2563eb';
 
   const adminName = String(payload.adminName || '').trim();
   const adminEmail = String(payload.adminEmail || '').trim().toLowerCase();
@@ -558,7 +556,6 @@ export async function ensureExistingPrimaryTenantSynced(ownerEmail = '') {
       const p = profileSnap.data();
       if (p.branding?.name || p.name) branding.name = p.branding?.name || p.name;
       if (p.branding?.shortName || p.shortName) branding.shortName = p.branding?.shortName || p.shortName;
-      if (p.branding?.colors?.primary) branding.colors.primary = p.branding.colors.primary;
       if (Array.isArray(p.emailDomains) && p.emailDomains.length > 0) emailDomains = p.emailDomains;
     }
   } catch {
@@ -768,9 +765,7 @@ export async function updateTenantConfig(slug, updates) {
 
   const cleanName = String(updates.name || '').trim();
   const cleanShortName = String(updates.shortName || '').trim();
-  const primaryColor = /^#[0-9A-Fa-f]{6}$/.test(String(updates.primaryColor || '').trim())
-    ? String(updates.primaryColor).trim().toLowerCase()
-    : '#2563eb';
+  const primaryColor = '#2563eb';
   const emailDomains = sanitizeEmailDomains(updates.emailDomains);
 
   const nextFb = updates.firebaseConfig ? sanitizeCampusFirebaseInput(updates.firebaseConfig) : null;
@@ -830,9 +825,7 @@ export async function saveTenantSettings(tenantSlug, payload) {
     shortName: String(payload.shortName || '').trim(),
     logoUrl: String(payload.logoUrl || '').trim(),
     colors: {
-      primary: /^#[0-9A-Fa-f]{6}$/.test(String(payload.primaryColor || ''))
-        ? payload.primaryColor
-        : '#2563eb',
+      primary: '#2563eb',
       secondary: '#ffffff',
       background: '#f8fafc',
       text: '#0f172a'

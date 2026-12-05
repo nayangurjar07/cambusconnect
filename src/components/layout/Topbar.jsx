@@ -232,8 +232,7 @@ export function Topbar({ onOpenSidebar }) {
               title="Preview institute branding & switch active campus context"
             >
               <span
-                className="w-2.5 h-2.5 rounded-full shrink-0 border border-white shadow-2xs"
-                style={{ backgroundColor: tenant.branding?.colors?.primary || '#2563eb' }}
+                className="w-2.5 h-2.5 rounded-full shrink-0 border border-white shadow-2xs bg-blue-600"
               />
               <span className="max-w-[70px] sm:max-w-[140px] truncate">{tenant.branding?.shortName || "Campus"}</span>
               <ChevronDown className="w-3 h-3 text-blue-500 shrink-0" />
@@ -246,7 +245,6 @@ export function Topbar({ onOpenSidebar }) {
                 </div>
                 {Object.entries(allTenants).map(([key, item]) => {
                     const isSelected = key === tenantKey;
-                    const swatch = item.branding?.colors?.primary || '#2563eb';
                     return (
                       <button
                         key={key}
@@ -261,8 +259,7 @@ export function Topbar({ onOpenSidebar }) {
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span
-                            className="w-3 h-3 rounded-full shrink-0 border border-slate-200"
-                            style={{ backgroundColor: swatch }}
+                            className="w-3 h-3 rounded-full shrink-0 border border-slate-200 bg-blue-600"
                           />
                           <div className="min-w-0">
                             <div className="font-bold truncate">{item.branding?.shortName || key}</div>
@@ -279,10 +276,7 @@ export function Topbar({ onOpenSidebar }) {
         ) : (
           <div className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full border border-slate-200/80 bg-slate-50/80 text-xs font-semibold text-slate-700 shadow-2xs">
             <span
-              className="w-2.5 h-2.5 rounded-full shrink-0"
-              style={{
-                backgroundColor: role === 'student' ? '#2563eb' : (tenant.branding?.colors?.primary || '#2563eb')
-              }}
+              className="w-2.5 h-2.5 rounded-full shrink-0 bg-blue-600"
             />
             <span className="max-w-[70px] sm:max-w-[140px] truncate">{tenant.branding?.shortName || "Campus"}</span>
           </div>

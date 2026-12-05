@@ -31,14 +31,11 @@ import {
 } from '../../services/tenants';
 import { generateSecurePassword } from '../../services/students';
 
-const BRAND_COLOR_PRESETS = ['#2563eb', '#4f46e5', '#9333ea', '#e724eb', '#059669', '#e11d48', '#d97706'];
-
 const INITIAL_TENANT_FORM = {
   name: '',
   shortName: '',
   slug: '',
   emailDomains: '',
-  primaryColor: '#2563eb',
   customDomain: '',
   logoUrl: '',
   adminName: '',
@@ -80,7 +77,6 @@ export function OwnerTenants() {
     name: '',
     shortName: '',
     emailDomains: '',
-    primaryColor: '#2563eb',
     customDomain: '',
     logoUrl: '',
     firebaseConfig: {
@@ -156,7 +152,6 @@ export function OwnerTenants() {
       name: t.branding?.name || t.name || '',
       shortName: t.branding?.shortName || t.shortName || '',
       emailDomains: Array.isArray(t.emailDomains) ? t.emailDomains.join(', ') : '',
-      primaryColor: t.branding?.colors?.primary || '#2563eb',
       customDomain: t.customDomain || '',
       logoUrl: t.branding?.logoUrl || '',
       firebaseConfig: {
@@ -456,15 +451,13 @@ export function OwnerTenants() {
           {filteredTenants.map((item) => {
             const isSuspended = (item.status || 'active').toLowerCase() !== 'active';
             const urls = buildSubdomainUrls(item.slug || item.id);
-            const accent = item.branding?.colors?.primary || '#2563eb';
 
             return (
               <Card key={item.id} className="p-4 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div
-                      className="w-10 h-10 rounded-xl text-white font-bold text-sm flex items-center justify-center shrink-0 shadow-xs"
-                      style={{ backgroundColor: accent }}
+                      className="w-10 h-10 rounded-xl bg-blue-600 text-white font-bold text-sm flex items-center justify-center shrink-0 shadow-xs"
                     >
                       {(item.branding?.shortName || item.shortName || item.id).slice(0, 2).toUpperCase()}
                     </div>
@@ -698,45 +691,12 @@ export function OwnerTenants() {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Brand Accent Color</label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="color"
-                    value={formData.primaryColor}
-                    onChange={(e) => setFormData({ ...formData, primaryColor: e.target.value })}
-                    className="w-11 h-10 p-1 rounded-xl border border-slate-200 cursor-pointer bg-white shrink-0"
-                  />
-                  <input
-                    type="text"
-                    value={formData.primaryColor}
-                    onChange={(e) => setFormData({ ...formData, primaryColor: e.target.value })}
-                    className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono uppercase"
-                  />
-                </div>
-                <div className="flex items-center gap-1.5 mt-1.5">
-                  {BRAND_COLOR_PRESETS.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      onClick={() => setFormData({ ...formData, primaryColor: hex })}
-                      className={`w-5 h-5 rounded-full border cursor-pointer transition-transform ${
-                        formData.primaryColor?.toLowerCase() === hex ? 'scale-110 ring-2 ring-slate-900 ring-offset-1' : 'border-slate-200 hover:scale-105'
-                      }`}
-                      style={{ backgroundColor: hex }}
-                      title={`Use ${hex}`}
-                    />
-                  ))}
-                </div>
-              </div>
-              <Input
-                label="Custom Domain (optional)"
-                placeholder="e.g. transit.university.edu"
-                value={formData.customDomain}
-                onChange={(e) => setFormData({ ...formData, customDomain: e.target.value })}
-              />
-            </div>
+            <Input
+              label="Custom Domain (optional)"
+              placeholder="e.g. transit.university.edu"
+              value={formData.customDomain}
+              onChange={(e) => setFormData({ ...formData, customDomain: e.target.value })}
+            />
 
             {/* Dedicated Institute Firebase Configuration */}
             <div className="pt-3 border-t border-slate-200 space-y-3">
@@ -936,46 +896,12 @@ export function OwnerTenants() {
               required
             />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Brand Accent Color</label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={editForm.primaryColor}
-                  onChange={(e) => setEditForm({ ...editForm, primaryColor: e.target.value })}
-                  className="w-11 h-[42px] p-1 rounded-xl border border-slate-200 cursor-pointer bg-white shrink-0"
-                />
-                <input
-                  type="text"
-                  value={editForm.primaryColor}
-                  onChange={(e) => setEditForm({ ...editForm, primaryColor: e.target.value })}
-                  className="flex-1 h-[42px] px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-800"
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                {BRAND_COLOR_PRESETS.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    onClick={() => setEditForm({ ...editForm, primaryColor: hex })}
-                    className={`w-5 h-5 rounded-full border cursor-pointer transition-transform ${
-                      editForm.primaryColor?.toLowerCase() === hex ? 'scale-110 ring-2 ring-slate-900 ring-offset-1' : 'border-slate-200 hover:scale-105'
-                    }`}
-                    style={{ backgroundColor: hex }}
-                    title={`Apply ${hex}`}
-                  />
-                ))}
-                <span className="text-[10px] text-slate-400 ml-1">Applies to buttons, sidebar &amp; login</span>
-              </div>
-            </div>
-            <Input
-              label="Custom Domain (optional)"
-              placeholder="e.g. transit.university.edu"
-              value={editForm.customDomain}
-              onChange={(e) => setEditForm({ ...editForm, customDomain: e.target.value })}
-            />
-          </div>
+          <Input
+            label="Custom Domain (optional)"
+            placeholder="e.g. transit.university.edu"
+            value={editForm.customDomain}
+            onChange={(e) => setEditForm({ ...editForm, customDomain: e.target.value })}
+          />
 
           <div className="pt-3 border-t border-slate-200 space-y-3">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">

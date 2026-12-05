@@ -18,7 +18,7 @@ export function Button({
   const base = "inline-flex items-center justify-center max-w-full min-w-0 overflow-hidden font-semibold transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed select-none cursor-pointer whitespace-nowrap hover:-translate-y-[1px] active:scale-[0.97] active:translate-y-0";
 
   const variants = {
-    primary:   "bg-gradient-to-b from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-[var(--brand-on-primary,#ffffff)] shadow-lg shadow-blue-500/30 border-t border-blue-400 active:bg-blue-800",
+    primary:   "bg-gradient-to-b from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-white shadow-lg shadow-blue-500/30 border-t border-blue-400 active:bg-blue-800",
     secondary: "bg-white/70 backdrop-blur-md border border-white hover:bg-white/90 text-slate-800 shadow-sm",
     outline:   "border border-slate-300/50 bg-white/50 backdrop-blur-sm hover:bg-white/80 text-slate-700 shadow-[0_2px_10px_rgba(0,0,0,0.02)]",
     ghost:     "bg-transparent hover:bg-white/50 text-slate-700 active:bg-white/70",

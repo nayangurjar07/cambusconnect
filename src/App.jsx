@@ -96,7 +96,6 @@ function NetworkStatusListener() {
 }
 
 const CAMPUS_TITLE_PREFIXES = ['/student', '/driver', '/conductor', '/admin'];
-const STAFF_BRAND_ACCENT_PREFIXES = ['/driver', '/conductor', '/admin'];
 
 function matchesPrefix(pathname = '', prefixes = []) {
   return prefixes.some(
@@ -105,24 +104,18 @@ function matchesPrefix(pathname = '', prefixes = []) {
 }
 
 /**
- * Locks /login, /, /student/*, and /owner/* to fixed Enterprise Transit Blue (#2563EB).
- * Optional Owner-configured tenant accent (--brand-primary) applies only to Admin/Driver portals.
+ * Keeps all portals locked to the fixed Enterprise Transit Blue (#2563EB)
+ * and updates document.title for active campus vs owner vs public routes.
  */
 function RouteThemeSync() {
   const location = useLocation();
   const { tenant, tenantKey } = useTenant();
   const pathname = location?.pathname || '/';
   const isCampusRoute = matchesPrefix(pathname, CAMPUS_TITLE_PREFIXES);
-  const isStaffBrandRoute = matchesPrefix(pathname, STAFF_BRAND_ACCENT_PREFIXES);
   const isOwnerRoute = pathname === '/owner' || pathname.startsWith('/owner/');
 
   useLayoutEffect(() => {
-    if (isStaffBrandRoute) {
-      const primaryHex = tenant?.branding?.colors?.primary || DEFAULT_BRAND_BLUE;
-      applyBrandThemeColor(primaryHex);
-    } else {
-      applyBrandThemeColor(DEFAULT_BRAND_BLUE);
-    }
+    applyBrandThemeColor(DEFAULT_BRAND_BLUE);
 
     if (isCampusRoute) {
       if (tenant?.branding?.shortName && tenantKey !== 'default') {
@@ -136,7 +129,7 @@ function RouteThemeSync() {
     document.title = isOwnerRoute
       ? 'Owner Control Plane · Cambus Connect'
       : 'Cambus Connect — Intelligent Campus Transit Platform';
-  }, [isCampusRoute, isStaffBrandRoute, isOwnerRoute, tenant, tenantKey]);
+  }, [isCampusRoute, isOwnerRoute, tenant, tenantKey]);
 
   return null;
 }

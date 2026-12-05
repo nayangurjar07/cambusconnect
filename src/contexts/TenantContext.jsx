@@ -167,11 +167,10 @@ export function TenantProvider({ children }) {
       ...DEFAULT_SAAS_BRANDING,
       ...(docData.branding || {}),
       ...(preferProfileOverlay ? (profileOverlay.branding || {}) : {}),
-      // Colors are managed strictly via Owner portal (never overwritten by campusProfile)
+      // Fixed Enterprise Transit Blue across all tenants and portals
       colors: {
         ...DEFAULT_SAAS_BRANDING.colors,
-        ...(profileOverlay?.branding?.colors || {}),
-        ...(docData.branding?.colors || {})
+        primary: '#2563eb'
       }
     };
 
@@ -325,7 +324,7 @@ export function TenantProvider({ children }) {
             ...(item.branding || {}),
             colors: {
               ...DEFAULT_SAAS_BRANDING.colors,
-              ...(item.branding?.colors || {})
+              primary: '#2563eb'
             }
           }
         };

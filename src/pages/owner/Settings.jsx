@@ -97,11 +97,10 @@ export function OwnerSettings() {
           <div className="divide-y divide-slate-100">
             {allTenantsList.map((t) => {
               const adminSummary = getTenantAdminSummary(t);
-              const swatch = t.branding?.colors?.primary || '#2563eb';
               return (
               <div key={t.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-3 h-3 rounded-full shrink-0 border border-slate-200" style={{ backgroundColor: swatch }} />
+                  <span className="w-3 h-3 rounded-full shrink-0 border border-slate-200 bg-blue-600" />
                   <div className="min-w-0">
                     <div className="font-bold text-slate-900">{t.branding?.name || t.name || t.id}</div>
                     <div className="text-slate-500 font-mono truncate">
