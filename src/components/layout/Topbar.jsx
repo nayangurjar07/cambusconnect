@@ -280,7 +280,9 @@ export function Topbar({ onOpenSidebar }) {
           <div className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full border border-slate-200/80 bg-slate-50/80 text-xs font-semibold text-slate-700 shadow-2xs">
             <span
               className="w-2.5 h-2.5 rounded-full shrink-0"
-              style={{ backgroundColor: tenant.branding?.colors?.primary || '#2563eb' }}
+              style={{
+                backgroundColor: role === 'student' ? '#2563eb' : (tenant.branding?.colors?.primary || '#2563eb')
+              }}
             />
             <span className="max-w-[70px] sm:max-w-[140px] truncate">{tenant.branding?.shortName || "Campus"}</span>
           </div>

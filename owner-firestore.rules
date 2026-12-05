@@ -1,0 +1,62 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // OWNER CONTROL-PLANE AUTHORIZATION HELPERS (cambus-owner-114af)
+    // =========================================================================
+    function isAuthenticated() {
+      return request.auth != null &&
+             request.auth.uid != null &&
+             request.auth.token != null &&
+             request.auth.token.email != null;
+    }
+
+    function callerEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function ownerUserDocPath() {
+      return /databases/$(database)/documents/users/$(callerEmailLower());
+    }
+
+    function isActiveOwner() {
+      return isAuthenticated() &&
+             exists(ownerUserDocPath()) &&
+             get(ownerUserDocPath()).data.get('role', '').lower() in ['owner', 'superadmin'] &&
+             get(ownerUserDocPath()).data.get('revoked', false) != true &&
+             !(get(ownerUserDocPath()).data.get('status', 'Active') in ['Terminated', 'Suspended']);
+    }
+
+    // Tenant registry:
+    // - Single-doc `get` allowed so /login and subdomains resolve public firebaseConfig/branding
+    // - Collection `list` and all writes locked strictly to active Platform Owners
+    match /tenants/{slug} {
+      allow get: if true;
+      allow list, create, update, delete: if isActiveOwner();
+
+      // Per-tenant admin directory subcollection: strictly Owner-only (zero public access)
+      match /admins/{email} {
+        allow read, write: if isActiveOwner();
+      }
+    }
+
+    // Owner Control-Plane users:
+    // - Active Owner can read/manage all owner accounts
+    // - Signed-in user can `get` only their own doc during OwnerLogin verification
+    match /users/{email} {
+      allow get: if isActiveOwner() || (
+        isAuthenticated() && (
+          request.auth.token.email == email ||
+          callerEmailLower() == email.lower()
+        )
+      );
+      allow list, create, update, delete: if isActiveOwner();
+    }
+
+    // Deny all other paths by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

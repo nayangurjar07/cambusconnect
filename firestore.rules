@@ -97,6 +97,17 @@ service cloud.firestore {
       return isDriver();
     }
 
+    function isValidSosCreate(data) {
+      return isAuthorizedUser() &&
+        (callerRole() in ['student', 'driver', 'conductor', 'admin', 'owner', 'superadmin']) &&
+        data.get('userUid', '') == request.auth.uid &&
+        data.get('userEmail', '').lower() == callerEmailLower() &&
+        data.get('role', '') == callerRole() &&
+        data.get('status', '') == 'active' &&
+        data.get('userName', '') is string &&
+        data.get('busNumber', '') is string;
+    }
+
     function callerTenant() {
       return hasRoleClaim()
         ? (
@@ -317,6 +328,20 @@ service cloud.firestore {
       allow update, delete: if isAuthorizedUser() && sameTenant(resource.data) && (isAdmin() || isDriverOrConductor());
     }
 
+    match /sos_alerts/{alertId} {
+      allow get: if isAuthorizedUser() && sameTenant(resource.data) && (
+        isAdmin() ||
+        resource.data.get('userUid', '') == request.auth.uid
+      );
+      allow list: if isAdmin() && sameTenant(resource.data);
+      allow create: if sameTenant(request.resource.data) && isValidSosCreate(request.resource.data);
+      allow update: if isAdmin() &&
+        sameTenant(resource.data) &&
+        sameTenant(request.resource.data) &&
+        request.resource.data.get('status', '') in ['active', 'acknowledged', 'resolved'];
+      allow delete: if isPlatformOwner();
+    }
+
     match /lost-items/{itemId} {
       allow read: if isAuthorizedUser() && sameTenant(resource.data);
       allow create: if isAuthorizedUser() && sameTenant(request.resource.data) && (
@@ -457,6 +482,19 @@ service cloud.firestore {
       match /notifications/{notifId} {
         allow read: if inTenant(tenantId) && isAuthorizedUser();
         allow write: if inTenant(tenantId) && (isAdmin() || isDriverOrConductor());
+      }
+
+      match /sos_alerts/{alertId} {
+        allow get: if inTenant(tenantId) && isAuthorizedUser() && (
+          isAdmin() ||
+          resource.data.get('userUid', '') == request.auth.uid
+        );
+        allow list: if inTenant(tenantId) && isAdmin();
+        allow create: if inTenant(tenantId) && isValidSosCreate(request.resource.data);
+        allow update: if inTenant(tenantId) &&
+          isAdmin() &&
+          request.resource.data.get('status', '') in ['active', 'acknowledged', 'resolved'];
+        allow delete: if isPlatformOwner();
       }
 
       match /lost-items/{itemId} {

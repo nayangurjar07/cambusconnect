@@ -1,12 +1,25 @@
 // src/App.jsx
-import React, { useEffect, useLayoutEffect } from 'react';
+import React, { useEffect, useLayoutEffect, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useParams, useLocation } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { TenantProvider, useTenant } from './contexts/TenantContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import { AppShell } from './components/layout/AppShell';
-import { DEFAULT_SAAS_BRANDING } from './services/tenants';
-import { applyBrandThemeColor } from './utils/theme';
+import { DEFAULT_BRAND_BLUE, applyBrandThemeColor } from './utils/theme';
+
+const lazyNamed = (loader, exportName) =>
+  lazy(() => loader().then((mod) => ({ default: mod[exportName] })));
+
+function PageLoader() {
+  return (
+    <div className="min-h-[60vh] bg-slate-50 flex items-center justify-center p-6">
+      <div className="flex flex-col items-center gap-2.5">
+        <div className="w-7 h-7 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+        <p className="text-xs font-medium text-slate-500">Loading view...</p>
+      </div>
+    </div>
+  );
+}
 
 // Public pages
 import { LandingPage } from './pages/Landing';
@@ -23,31 +36,31 @@ import { StudentLostFound } from './pages/student/LostFound';
 import { StudentSupport } from './pages/student/Support';
 import { StudentProfile } from './pages/student/Profile';
 
-// Driver pages (Distinct Views)
-import { DriverDashboard } from './pages/driver/Dashboard';
-import { DriverScanPass } from './pages/driver/ScanPass';
-import { DriverSchedule } from './pages/driver/Schedule';
-import { DriverAlerts } from './pages/driver/Alerts';
-import { DriverSupport } from './pages/driver/Support';
+// Lazy-loaded Driver pages
+const DriverDashboard = lazyNamed(() => import('./pages/driver/Dashboard'), 'DriverDashboard');
+const DriverScanPass = lazyNamed(() => import('./pages/driver/ScanPass'), 'DriverScanPass');
+const DriverSchedule = lazyNamed(() => import('./pages/driver/Schedule'), 'DriverSchedule');
+const DriverAlerts = lazyNamed(() => import('./pages/driver/Alerts'), 'DriverAlerts');
+const DriverSupport = lazyNamed(() => import('./pages/driver/Support'), 'DriverSupport');
 
-// Admin pages
-import { AdminDashboard } from './pages/admin/Dashboard';
-import { AdminTracking } from './pages/admin/Tracking';
-import { AdminBuses } from './pages/admin/Buses';
-import { AdminRoutes } from './pages/admin/Routes';
-import { AdminStudents } from './pages/admin/Students';
-import { AdminStaff } from './pages/admin/Staff';
-import { AdminShifts } from './pages/admin/Shifts';
-import { AdminScanPass } from './pages/admin/AdminScanPass';
-import { AdminNotifications } from './pages/admin/Notifications';
-import { AdminHelpDesk } from './pages/admin/HelpDesk';
-import { AdminSettings } from './pages/admin/Settings';
+// Lazy-loaded Admin pages
+const AdminDashboard = lazyNamed(() => import('./pages/admin/Dashboard'), 'AdminDashboard');
+const AdminTracking = lazyNamed(() => import('./pages/admin/Tracking'), 'AdminTracking');
+const AdminBuses = lazyNamed(() => import('./pages/admin/Buses'), 'AdminBuses');
+const AdminRoutes = lazyNamed(() => import('./pages/admin/Routes'), 'AdminRoutes');
+const AdminStudents = lazyNamed(() => import('./pages/admin/Students'), 'AdminStudents');
+const AdminStaff = lazyNamed(() => import('./pages/admin/Staff'), 'AdminStaff');
+const AdminShifts = lazyNamed(() => import('./pages/admin/Shifts'), 'AdminShifts');
+const AdminScanPass = lazyNamed(() => import('./pages/admin/AdminScanPass'), 'AdminScanPass');
+const AdminNotifications = lazyNamed(() => import('./pages/admin/Notifications'), 'AdminNotifications');
+const AdminHelpDesk = lazyNamed(() => import('./pages/admin/HelpDesk'), 'AdminHelpDesk');
+const AdminSettings = lazyNamed(() => import('./pages/admin/Settings'), 'AdminSettings');
 
-// Owner pages
-import { OwnerLogin } from './pages/owner/OwnerLogin';
-import { OwnerDashboard } from './pages/owner/Dashboard';
-import { OwnerTenants } from './pages/owner/Tenants';
-import { OwnerSettings } from './pages/owner/Settings';
+// Lazy-loaded Owner Control-Plane pages (isolated from student/driver bundles)
+const OwnerLogin = lazyNamed(() => import('./pages/owner/OwnerLogin'), 'OwnerLogin');
+const OwnerDashboard = lazyNamed(() => import('./pages/owner/Dashboard'), 'OwnerDashboard');
+const OwnerTenants = lazyNamed(() => import('./pages/owner/Tenants'), 'OwnerTenants');
+const OwnerSettings = lazyNamed(() => import('./pages/owner/Settings'), 'OwnerSettings');
 
 function TenantEntryRedirect() {
   const { tenantSlug } = useParams();
@@ -82,29 +95,36 @@ function NetworkStatusListener() {
   return null;
 }
 
-const CAMPUS_PORTAL_PREFIXES = ['/student', '/driver', '/conductor', '/admin'];
+const CAMPUS_TITLE_PREFIXES = ['/student', '/driver', '/conductor', '/admin'];
+const STAFF_BRAND_ACCENT_PREFIXES = ['/driver', '/conductor', '/admin'];
 
-function isCampusPortalPath(pathname = '') {
-  return CAMPUS_PORTAL_PREFIXES.some(
+function matchesPrefix(pathname = '', prefixes = []) {
+  return prefixes.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
   );
 }
 
 /**
- * Applies institute brand colors strictly inside campus portals (/student, /driver, /admin),
- * keeping universal /login, public landing (/), and Owner Control Plane (/owner/*) in default blue.
+ * Locks /login, /, /student/*, and /owner/* to fixed Enterprise Transit Blue (#2563EB).
+ * Optional Owner-configured tenant accent (--brand-primary) applies only to Admin/Driver portals.
  */
 function RouteThemeSync() {
   const location = useLocation();
   const { tenant, tenantKey } = useTenant();
   const pathname = location?.pathname || '/';
-  const isCampusRoute = isCampusPortalPath(pathname);
+  const isCampusRoute = matchesPrefix(pathname, CAMPUS_TITLE_PREFIXES);
+  const isStaffBrandRoute = matchesPrefix(pathname, STAFF_BRAND_ACCENT_PREFIXES);
   const isOwnerRoute = pathname === '/owner' || pathname.startsWith('/owner/');
 
   useLayoutEffect(() => {
-    if (isCampusRoute) {
-      const primaryHex = tenant?.branding?.colors?.primary || DEFAULT_SAAS_BRANDING.colors.primary;
+    if (isStaffBrandRoute) {
+      const primaryHex = tenant?.branding?.colors?.primary || DEFAULT_BRAND_BLUE;
       applyBrandThemeColor(primaryHex);
+    } else {
+      applyBrandThemeColor(DEFAULT_BRAND_BLUE);
+    }
+
+    if (isCampusRoute) {
       if (tenant?.branding?.shortName && tenantKey !== 'default') {
         document.title = `${tenant.branding.shortName} · Cambus Connect`;
       } else {
@@ -113,11 +133,10 @@ function RouteThemeSync() {
       return;
     }
 
-    applyBrandThemeColor(DEFAULT_SAAS_BRANDING.colors.primary);
     document.title = isOwnerRoute
       ? 'Owner Control Plane · Cambus Connect'
       : 'Cambus Connect — Intelligent Campus Transit Platform';
-  }, [isCampusRoute, isOwnerRoute, tenant, tenantKey]);
+  }, [isCampusRoute, isStaffBrandRoute, isOwnerRoute, tenant, tenantKey]);
 
   return null;
 }
@@ -130,7 +149,8 @@ export function App() {
           <NetworkStatusListener />
           <BrowserRouter>
             <RouteThemeSync />
-            <Routes>
+            <Suspense fallback={<PageLoader />}>
+              <Routes>
               {/* Public & Path-Based Multi-Tenant Routes (Zero-Subdomain Support) */}
               <Route path="/" element={<LandingPage />} />
               <Route path="/login" element={<LoginPage />} />
@@ -196,7 +216,8 @@ export function App() {
 
               {/* 404 Catch-All */}
               <Route path="*" element={<NotFoundPage />} />
-            </Routes>
+              </Routes>
+            </Suspense>
           </BrowserRouter>
         </ToastProvider>
       </AuthProvider>

@@ -13,3 +13,5 @@ tempCodeRunnerFile.*
 .agents/
 
 .vercel
+*firebase-adminsdk*.json
+*-adminsdk-*.json

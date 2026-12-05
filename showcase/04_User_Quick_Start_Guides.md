@@ -1,6 +1,6 @@
 # Cambus Connect — User Quick-Start Reference Cards
 
-Print or share these single-section guides directly with pilot admins, drivers, and participating students.
+Share these concise quick-start guides with Transport Administrators, Drivers/Conductors, and Students.
 
 ---
 
@@ -9,49 +9,34 @@ Print or share these single-section guides directly with pilot admins, drivers, 
 **Login URL:** `https://<your-college>.cambusconnect.in` (Select **Admin** tab)
 
 ### Daily & Setup Workflow
-1. **Live Fleet Dashboard:** View active buses on the map, live occupancy (`Headcount / Capacity`), and amber alerts if a bus stops transmitting GPS.
-2. **Add Buses & Stops:** Go to **Fleet / Routes** -> Create a Bus (`Bus #12`), set capacity, and add sequential pickup stops + target times.
-3. **Bulk Import Students (CSV):**
-   - Go to **Students -> Import CSV** -> Download template or use UTF-8 CSV with columns:
-     `name,email,collegeId,phone,parentPhone,busRoute,pickupStop,assignedBusNumber,passValidity,status`
-   - Set `status` to `Active` and `passValidity` in `YYYY-MM-DD` format (e.g., `2027-06-30`).
-4. **Manage Drivers & Shifts:** Add Primary Driver, Secondary Driver, Primary Conductor, or Secondary Conductor for each bus.
-5. **Audit & Fraud Control:**
-   - Suspend any lost/misused student pass instantly from the **Students** list.
-   - Review timestamped **Boarding Logs** (`valid`, `invalid`, `anti-passback locked`) and reset a student's **24-hour device lock** only after verifying legitimate phone replacement.
+1. **Fleet Operations Console (`/admin/track` & `/admin/dashboard`):**
+   - Monitor live KPI counts (`Total Buses`, `Moving`, `Stopped / Offline`, `Last Updated`), search by Bus No / RTO No / Driver, toggle **List / Grid**, and inspect each bus's Haversine **Nearest Stop**.
+   - Click **Map** on any bus row (or **Full Fleet Map**) to open an interactive live `<TransitMap />` modal on demand.
+2. **Add Buses, Routes & Staff Crew:** Create vehicles, bind sequential stops/times, and assign **Primary** and **Secondary (Substitute)** drivers and conductors cleanly.
+3. **Bulk Import Students (CSV):** Go to **Students → Import CSV** with columns `name,email,collegeId,phone,parentPhone,busRoute,pickupStop,assignedBusNumber,passValidity,status` (`YYYY-MM-DD`).
+4. **Configure Map & Campus Policies (`/admin/settings`):** Set institute name, map center coordinates, default zoom, and choose **Leaflet OpenStreetMap (`$0`)** or **Google Maps**. Changes sync instantaneously across logged-in devices via RTDB `meta/configVersion`.
+5. **Emergency SOS & Fraud Control:** Open Admin tabs (including background tabs) trigger an instant red banner + chime on any Student/Driver 2s hold **Emergency SOS** with **View on Map**, **Acknowledge**, and **Resolve**. Suspend passes immediately, export **4-Tab Shift Logs** to CSV, or authorize 24-hour device resets upon verified phone replacement.
 
 ---
 
-## Card 2: For Bus Drivers & Conductors (Android App)
+## Card 2: For Bus Drivers & Conductors
 
-**App:** Open **Cambus Connect** Android App -> Select **Driver** tab -> Sign in with assigned Email & Password.
+**Access:** Open Cambus Connect → Select **Driver** tab → Sign in with assigned Email & Password.
 
-### Before Starting Every Trip
-1. Confirm your assigned **Bus Number** and **Role** (`Primary Driver`, `Secondary Driver`, or `Conductor`).
-2. Tap **Start GPS Broadcast** (`LocationForegroundService` notification will appear — do **not** swipe away or force-close the app).
-3. You may safely lock the phone screen or place it on the dashboard; live GPS updates continue automatically.
-
-### Boarding Students at Each Stop
-1. Open the **QR Scanner** tab on the Driver Cockpit and allow **Camera** permission.
-2. Point the camera at the student's **Live Rotating QR Pass** (static screenshots older than ~15 seconds are automatically rejected).
-3. **Scan Signals:**
-   - **GREEN (`VALID PASS • BOARDED`)**: Student verified, seat headcount updated `+1`.
-   - **RED / AMBER (`EXPIRED` / `SUSPENDED` / `COOLDOWN`)**: Wait for the QR pass to refresh live on the student's own phone, or verify if already scanned on the current shift.
-4. At the end of the shift at campus, tap **Stop Broadcast** to preserve battery.
+### During Shift Operations
+1. **Start Live Telemetry (`/driver/dashboard`):** Confirm your assigned bus and tap **Start GPS Broadcast**. Primary Driver holds broadcast priority; Secondary Drivers or Conductors act seamlessly as relief backup without RTDB rule conflicts.
+2. **Scan Student Passes (`/driver/scan-pass`):** Verify the student's rotating **15-second QR Pass** (`<1s` optical scan with `Check-In +1`, `Check-Out -1`, or `Verify Only`) and export daily boarding CSV logs when needed.
+3. **One-Tap Route Advisories & Emergency SOS (`/driver/alerts` & `/driver/dashboard`):** Send Traffic Delay, Bus Full, or Mechanical Breakdown notices directly to Admin and route students, or press-and-hold **SOS** (`2s`) with automatic bus GPS fallback in emergencies.
+4. **End Shift:** Tap **Stop Broadcast** cleanly at trip completion to mark telemetry offline and conserve battery.
 
 ---
 
-## Card 3: For Students (Mobile Web & Android App)
+## Card 3: For Students (Mobile Web & App)
 
-**Access:** Visit `https://<your-college>.cambusconnect.in` (or open **Cambus Connect** Android App) -> Select **Student** tab -> Sign in using your **College ID / Email** or **Institutional Google SSO**.
+**Access:** Visit `https://<your-college>.cambusconnect.in` (fixed Enterprise Transit Blue UI) → Select **Student** tab → Sign in via College ID, Email, or Google SSO.
 
-### Using Your Portal Every Day
-1. **Track Your Bus Live:**
-   - Open the **Track Bus** view to watch your assigned bus move live on the map with current route status and stop schedule.
-2. **Show Your Digital Pass When Boarding:**
-   - Open the **Digital Pass** tab before reaching the bus door.
-   - A **cryptographic QR code refreshes automatically every 15 seconds** — make sure mobile data/Wi-Fi is connected briefly to keep device clock synced.
-3. **Important Rules (No Account Sharing):**
-   - **Do NOT screenshot your pass:** Screenshots expire in seconds and will turn **RED** on the driver's scanner.
-   - **Single-Phone Binding:** Your pass locks to the phone you sign in with (`24-hour device switch cooldown`). Avoid logging into friends' phones, or your pass will lock temporarily for security.
-   - If you buy a new phone, contact your **College Transport Desk** to authorize a device reset.
+### Everyday Commuter Guide
+1. **Live Track (`/student/track`):** Opens directly to your assigned bus's live map paired with real-time **Status**, **Bus No**, **RTO No**, **Speed**, **Last Updated**, and **Nearest Stop** telemetry (`0` wasted polling).
+2. **Show Digital QR Pass (`/student/bus-pass`):** Keep mobile data active so your dynamic cryptographic QR token stays synchronized. **Do not share screenshots** — screenshots expire within seconds and lock on scan.
+3. **Emergency SOS (`/student/home` & `/student/track`):** Press and hold the **SOS** button for 2 seconds (1-tap confirm fallback) to alert Campus Admins instantly with live GPS or bus coordinates (`60s` anti-spam cooldown).
+4. **Single-Device Protection:** Logging in on a second device triggers a **24-hour device switch cooldown**; contact your Campus Transport Desk for verified phone changes.

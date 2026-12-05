@@ -18,6 +18,7 @@ import { subscribeToNotifications } from '../../services/communications';
 import { CircularAction } from '../../components/ui/CircularAction';
 import { TransitTimelineCard } from '../../components/domain/TransitTimelineCard';
 import { NotificationItem } from '../../components/domain/NotificationItem';
+import { SosEmergencyButton } from '../../components/domain/SosEmergencyButton';
 
 export function StudentDashboard() {
   const navigate = useNavigate();
@@ -176,6 +177,9 @@ export function StudentDashboard() {
         <CircularAction icon={Compass} label="Routes" to="/student/search" variant="default" />
         <CircularAction icon={LifeBuoy} label="Support" to="/student/support" variant="default" />
       </div>
+
+      {/* Anti-Accidental Emergency SOS Trigger */}
+      <SosEmergencyButton variant="banner" activeBus={assignedBus} />
 
       {/* Ongoing Transit Run */}
       <div className="space-y-2.5">

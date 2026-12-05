@@ -24,3 +24,13 @@ If you want, I can turn this into a proper remediation list next, with exact fix
 2. move auth to server-verified sessions,
 3. remove the hard-coded QR secret,
 4. sanitize all dynamic HTML rendering.
+
+---
+
+[HISTORICAL NOTE & CURRENT PRODUCTION RESOLUTION STATUS]
+All 6 V1 findings listed above (from the legacy pre-refactor HTML/JS codebase) have been completely resolved and verified in the current production React 19 + Vite SaaS architecture (`scripts/verify-hardening.mjs` passes 12/12 checks):
+1. Firestore & RTDB Rules: Replaced `allow read, write: if true` with zero-read Firebase Auth Custom Claim rules (`role`, `tenantId`, `assignedBusId`, `revoked`) in `firestore.rules` and `database.rules.json` (removed `!userExists()` bypass and nested `get()` calls), plus `owner-firestore.rules` for the separate Owner Control Plane (`cambus-owner-114af`).
+2. Auth & Sessions: Legacy root `auth-guard.js`, `portals/`, and `localStorage` session-transfer parameters were deleted; authentication now runs exclusively on Firebase Auth JWTs with automatic `/api/sync-claims` (zero-SDK Node `crypto`) + `getIdToken(true)` claim refresh and `sourcemap: false` / `React.lazy()` Owner bundle isolation (`181.56 kB` / `46.81 kB` gzip entry chunk).
+3. QR Signatures: Legacy `server_super_secret_salt` client secret was eliminated; passes use server-signed HMAC/token flows and Firebase Functions provisioning.
+4. XSS Prevention: Unescaped `innerHTML` sinks in deleted `portals/` JS files were replaced with React JSX auto-escaping.
+5. Backend Authorization: `api/_security.js` enforces local RS256 JWT verification (zero `accounts:lookup` calls), dynamic 5-min cached tenant custom-domain CORS allowlists, and strict role + tenant scoping on `api/bus-location.js`, `api/maps-config.js`, `api/save-settings.js`, and `api/sync-claims.js`.

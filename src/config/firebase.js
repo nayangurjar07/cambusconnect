@@ -45,7 +45,9 @@ import {
   onValue as rtdbOnValue,
   off as rtdbOff,
   get as rtdbGet,
-  set as rtdbSet
+  set as rtdbSet,
+  update as rtdbUpdate,
+  serverTimestamp as rtdbServerTimestamp
 } from 'firebase/database';
 
 const firebaseConfig = {
@@ -495,5 +497,7 @@ export {
   rtdbOnValue,
   rtdbOff,
   rtdbGet,
-  rtdbSet
+  rtdbSet,
+  rtdbUpdate,
+  rtdbServerTimestamp
 };

@@ -37,7 +37,6 @@ export function AdminSettings() {
   // Form State (loaded dynamically from active Firestore tenant configuration)
   const [instituteName, setInstituteName] = useState(tenant?.branding?.name || '');
   const [shortName, setShortName] = useState(tenant?.branding?.shortName || '');
-  const [primaryColor, setPrimaryColor] = useState(tenant?.branding?.colors?.primary || '#2563eb');
   const [telemetryInterval, setTelemetryInterval] = useState(
     () => String(tenant?.settings?.telemetryIntervalSec || localStorage.getItem('gps_interval') || '5')
   );
@@ -148,7 +147,6 @@ export function AdminSettings() {
   useEffect(() => {
     setInstituteName(tenant?.branding?.name || '');
     setShortName(tenant?.branding?.shortName || '');
-    setPrimaryColor(tenant?.branding?.colors?.primary || '#2563eb');
     if (tenant?.settings?.telemetryIntervalSec) setTelemetryInterval(String(tenant.settings.telemetryIntervalSec));
     if (tenant?.settings?.passLockoutMinutes) setLockoutMinutes(String(tenant.settings.passLockoutMinutes));
     if (typeof tenant?.settings?.autoVerifyBoardings === 'boolean') {
@@ -187,7 +185,7 @@ export function AdminSettings() {
       await saveTenantSettings(tenantKey, {
         name: instituteName.trim(),
         shortName: shortName.trim(),
-        primaryColor,
+        primaryColor: tenant?.branding?.colors?.primary,
         logoUrl: tenant?.branding?.logoUrl || '',
         telemetryIntervalSec: telemetryInterval,
         passLockoutMinutes: lockoutMinutes,
@@ -211,10 +209,6 @@ export function AdminSettings() {
             mapProvider,
             tileUrl: tileUrl.trim() || DEFAULT_LEAFLET_TILE_URL,
             defaultZoom: parsedZoom
-          },
-          colors: {
-            ...tenant?.branding?.colors,
-            primary: primaryColor
           }
         });
       }
@@ -294,35 +288,13 @@ export function AdminSettings() {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Brand Accent Color
-                </label>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="color"
-                    value={primaryColor}
-                    onChange={(e) => setPrimaryColor(e.target.value)}
-                    className="w-12 h-11 p-1 rounded-xl border border-slate-200 cursor-pointer bg-white"
-                  />
-                  <input
-                    type="text"
-                    value={primaryColor}
-                    onChange={(e) => setPrimaryColor(e.target.value)}
-                    className="flex-1 px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-800 uppercase"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Active Domain Subdomain
-                </label>
-                <div className="px-3.5 sm:px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 flex items-center justify-between gap-2 min-w-0">
-                  <span className="truncate">{activeSubdomainInfo.displayHost}</span>
-                  <Badge variant="success" className="shrink-0">Active</Badge>
-                </div>
+            <div className="pt-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Active Domain Subdomain
+              </label>
+              <div className="px-3.5 sm:px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 flex items-center justify-between gap-2 min-w-0">
+                <span className="truncate">{activeSubdomainInfo.displayHost}</span>
+                <Badge variant="success" className="shrink-0">Active</Badge>
               </div>
             </div>
           </div>

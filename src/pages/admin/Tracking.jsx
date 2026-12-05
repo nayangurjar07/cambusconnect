@@ -1,5 +1,6 @@
 // src/pages/admin/Tracking.jsx
 import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   MapPin,
   Route as RouteIcon,
@@ -45,9 +46,18 @@ export function AdminTracking() {
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'grid' : 'list'
   );
 
+  const [searchParams, setSearchParams] = useSearchParams();
   // On-demand Map & Route Modal state (0 <TransitMap /> mounted until explicitly requested)
   const [mapModalTarget, setMapModalTarget] = useState(null); // null | { mode: 'single', busId } | { mode: 'fleet' }
   const [routeModalBusId, setRouteModalBusId] = useState(null);
+
+  useEffect(() => {
+    const requestedBusId = searchParams.get('busId');
+    if (requestedBusId && buses.some((b) => b.id === requestedBusId)) {
+      setMapModalTarget({ mode: 'single', busId: requestedBusId });
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, buses, setSearchParams]);
 
   useEffect(() => {
     const unsubBuses = subscribeToBuses(setBuses);

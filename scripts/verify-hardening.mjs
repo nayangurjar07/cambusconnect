@@ -655,4 +655,186 @@ try {
   serverProc.kill();
 }
 
+// 11. Verify SOS security rules, cooldown node, always-on Admin listener & bundle isolation
+assert(fsRules.includes('function isValidSosCreate(data)'), 'firestore.rules must define isValidSosCreate helper');
+assert(fsRules.includes('match /sos_alerts/{alertId}'), 'firestore.rules must guard sos_alerts collection');
+assert(fsRules.includes("resource.data.get('userUid', '') == request.auth.uid"), 'firestore.rules must restrict sender get to own userUid');
+assert(fsRules.includes('allow list: if isAdmin() && sameTenant(resource.data);'), 'firestore.rules must restrict root sos_alerts list to admin');
+assert(fsRules.includes('allow list: if inTenant(tenantId) && isAdmin();'), 'firestore.rules must restrict tenant sos_alerts list to admin');
+
+const sosCooldownRule = rtdbRules.rules?.tenants?.$tenantId?.sos_cooldowns?.$uid;
+assert(sosCooldownRule?.['.write']?.includes('>= 60000'), 'RTDB sos_cooldowns rule must enforce 60s cooldown');
+assert(sosCooldownRule?.['.validate']?.includes('newData.val() === now'), 'RTDB sos_cooldowns must require server timestamp');
+
+const activeSosRule = rtdbRules.rules?.tenants?.$tenantId?.active_sos;
+assert(activeSosRule?.['.read']?.includes("auth.token.role == 'admin'") && !activeSosRule?.['.read']?.includes("'student'"), 'RTDB active_sos .read must exclude students and drivers');
+assert(!activeSosRule?.$alertId?.['.write']?.includes('userEmail'), 'RTDB active_sos .write must not rely on case-sensitive userEmail match');
+assert(activeSosRule?.$alertId?.['.write']?.includes("newData.child('userUid').val() === auth.uid"), 'RTDB active_sos .write must enforce auth.uid ownership');
+assert(activeSosRule?.$alertId?.['.write']?.includes("newData.parent().parent().child('sos_cooldowns').child(auth.uid).val() === now"), 'RTDB active_sos create must require atomic cooldown write');
+assert(activeSosRule?.$alertId?.['.write']?.includes("!data.exists() && newData.exists()"), 'RTDB active_sos must prevent student overwrite/delete of existing alerts');
+
+const sosSvcSrc = fs.readFileSync(path.join(WORKSPACE, 'src', 'services', 'sos.js'), 'utf8');
+assert(sosSvcSrc.includes('rtdbServerTimestamp()') && sosSvcSrc.includes('rtdbUpdate('), 'sos.js must atomically update cooldown + active_sos via rtdbUpdate');
+assert(sosSvcSrc.includes('getIdToken(true)'), 'sos.js must force-refresh ID token if claims.tenantId is missing');
+assert(sosSvcSrc.includes('subscribeToActiveSosRTDB') && !sosSvcSrc.slice(sosSvcSrc.indexOf('export function subscribeToActiveSosRTDB')).includes('visibilitychange'), 'subscribeToActiveSosRTDB must NOT detach on hidden tab');
+assert(sosSvcSrc.includes('getRtdbLocationPath'), 'sos.js must include bus RTDB GPS fallback');
+
+assert(studentDashSrc.includes('SosEmergencyButton'), 'StudentDashboard must mount SosEmergencyButton');
+assert(studentTrackSrc.includes('SosEmergencyButton'), 'StudentTrack must mount SosEmergencyButton');
+const driverDashSrc = fs.readFileSync(path.join(WORKSPACE, 'src', 'pages', 'driver', 'Dashboard.jsx'), 'utf8');
+assert(driverDashSrc.includes('SosEmergencyButton'), 'DriverDashboard must mount SosEmergencyButton');
+const appShellSrc = fs.readFileSync(path.join(WORKSPACE, 'src', 'components', 'layout', 'AppShell.jsx'), 'utf8');
+assert(appShellSrc.includes("lazy(() =>") && appShellSrc.includes("AdminSosBanner"), 'AppShell must lazy-load AdminSosBanner only for admin sessions');
+
+if (fs.existsSync(assetsDir)) {
+  const entryJsFile = jsAssets.find((f) => /^index-.*\.js$/.test(f));
+  if (entryJsFile) {
+    const entryCode = fs.readFileSync(path.join(assetsDir, entryJsFile), 'utf8');
+    assert(!entryCode.includes('Mute SOS chime') && !entryCode.includes('Acknowledge SOS'), 'AdminSosBanner UI must not be statically bundled in entry index chunk');
+  }
+}
+console.log('✅ 11. SOS Firestore/RTDB security, 60s server cooldown, background Admin listener & lazy bundle verified');
+
+// 12. Verify api/sync-claims.js zero-SDK OAuth2 + Firestore REST + Identity Toolkit accounts:update flow
+{
+  const syncMod = await import(pathToFileURL(path.join(WORKSPACE, 'api/sync-claims.js')).href);
+  const syncClaimsHandler = syncMod.default;
+  syncMod.resetServiceAccountTokenCache();
+
+  const { privateKey: saPrivateKey, publicKey: saPublicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const saPublicPem = saPublicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const saPrivatePemEscaped = saPrivateKey.export({ type: 'pkcs8', format: 'pem' }).toString().replace(/\n/g, '\\n');
+
+  const prevFetch = globalThis.fetch;
+  let oauthCalls = 0;
+  let lastAccountUpdate = null;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('securetoken@system.gserviceaccount.com')) {
+      return new Response(JSON.stringify({ [KID]: certLikeKey }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'cache-control': 'max-age=3600' }
+      });
+    }
+    if (u === 'https://oauth2.googleapis.com/token') {
+      oauthCalls += 1;
+      const params = new URLSearchParams(String(init.body || ''));
+      assert.strictEqual(params.get('grant_type'), 'urn:ietf:params:oauth:grant-type:jwt-bearer');
+      const assertion = params.get('assertion');
+      const [h, p, s] = String(assertion || '').split('.');
+      assert.ok(h && p && s, 'OAuth assertion must be RS256 JWT');
+      const verifier = crypto.createVerify('RSA-SHA256');
+      verifier.update(`${h}.${p}`);
+      verifier.end();
+      assert.ok(verifier.verify(saPublicPem, Buffer.from(s, 'base64url')), 'OAuth assertion signature must validate against SA private key');
+      return new Response(JSON.stringify({ access_token: 'mock-sa-oauth-token', expires_in: 3600 }), { status: 200 });
+    }
+    if (u.includes('firestore.googleapis.com')) {
+      assert.strictEqual(init.headers?.Authorization, 'Bearer mock-sa-oauth-token', 'Firestore REST calls must use cached SA access token');
+      if (u.includes('/documents/users/student1%40alpha.edu')) {
+        return new Response(
+          JSON.stringify({
+            name: 'projects/cambus-test-proj/databases/(default)/documents/users/student1@alpha.edu',
+            fields: {
+              role: { stringValue: 'student' },
+              tenantId: { stringValue: 'alpha-campus' },
+              assignedBusNumber: { stringValue: 'B1' },
+              status: { stringValue: 'Active' }
+            }
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.includes('/documents/buses?')) {
+        return new Response(
+          JSON.stringify({
+            documents: [
+              {
+                name: 'projects/cambus-test-proj/databases/(default)/documents/buses/bus-1',
+                fields: { number: { stringValue: 'B1' }, tenantId: { stringValue: 'alpha-campus' } }
+              }
+            ]
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }
+    if (u === 'https://identitytoolkit.googleapis.com/v1/projects/cambus-test-proj/accounts:update') {
+      assert.strictEqual(init.headers?.Authorization, 'Bearer mock-sa-oauth-token');
+      lastAccountUpdate = JSON.parse(init.body);
+      return new Response(JSON.stringify({ localId: lastAccountUpdate.localId }), { status: 200 });
+    }
+    throw new Error('Unexpected fetch during sync-claims test: ' + u);
+  };
+
+  try {
+    const studentJwt = signTestJwt({ sub: 'uid-student-99', email: 'student1@alpha.edu' });
+    const unknownJwt = signTestJwt({ sub: 'uid-unknown-1', email: 'unknown@alpha.edu' });
+
+    // (a) Unauthenticated request -> 401
+    const res401 = makeMockRes();
+    await syncClaimsHandler(
+      { method: 'POST', headers: { host: 'cambusconnect.in' }, body: {} },
+      res401
+    );
+    assert.strictEqual(res401.statusCode, 401, 'Unauthenticated POST /api/sync-claims must return 401');
+
+    // (b) Missing FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY -> fails closed 500
+    delete process.env.FIREBASE_CLIENT_EMAIL;
+    delete process.env.FIREBASE_PRIVATE_KEY;
+    const res500 = makeMockRes();
+    await syncClaimsHandler(
+      { method: 'POST', headers: { host: 'cambusconnect.in', authorization: `Bearer ${studentJwt}` }, body: {} },
+      res500
+    );
+    assert.strictEqual(res500.statusCode, 500, 'Missing SA credentials must fail closed with 500');
+
+    // Configure SA credentials
+    process.env.FIREBASE_CLIENT_EMAIL = 'firebase-adminsdk-test@cambus-test-proj.iam.gserviceaccount.com';
+    process.env.FIREBASE_PRIVATE_KEY = saPrivatePemEscaped;
+
+    // (c) Valid user with spoofed req.body.role='admin' -> ignores body, stamps authoritative student claims -> 200
+    const res200 = makeMockRes();
+    await syncClaimsHandler(
+      {
+        method: 'POST',
+        headers: { host: 'cambusconnect.in', authorization: `Bearer ${studentJwt}` },
+        body: { role: 'admin', tenantId: 'evil-tenant', uid: 'spoofed-uid' }
+      },
+      res200
+    );
+    assert.strictEqual(res200.statusCode, 200, 'Authorized user must return 200');
+    assert.strictEqual(res200.body.synced, true);
+    assert.deepStrictEqual(res200.body.claims, {
+      role: 'student',
+      tenantId: 'alpha-campus',
+      assignedBusId: 'bus-1',
+      revoked: false
+    });
+    assert.strictEqual(lastAccountUpdate.localId, 'uid-student-99', 'Must stamp verified JWT localId, never req.body.uid');
+    assert.deepStrictEqual(JSON.parse(lastAccountUpdate.customAttributes), res200.body.claims);
+    assert.strictEqual(oauthCalls, 1);
+
+    // (d) Unknown user with no Firestore profile -> 403 (reusing cached SA OAuth token)
+    const res403 = makeMockRes();
+    await syncClaimsHandler(
+      { method: 'POST', headers: { host: 'cambusconnect.in', authorization: `Bearer ${unknownJwt}` }, body: {} },
+      res403
+    );
+    assert.strictEqual(res403.statusCode, 403, 'Unknown user with no Firestore profile must return 403');
+    assert.strictEqual(oauthCalls, 1, 'SA OAuth access token must stay cached across invocations');
+
+    // (e) AuthContext automatic sync wiring check
+    assert(authCtxSrc.includes('/api/sync-claims') && authCtxSrc.includes('getIdToken(true)'), 'AuthContext must call /api/sync-claims and refresh ID token');
+  } finally {
+    globalThis.fetch = prevFetch;
+    delete process.env.FIREBASE_CLIENT_EMAIL;
+    delete process.env.FIREBASE_PRIVATE_KEY;
+    syncMod.resetServiceAccountTokenCache();
+  }
+}
+console.log('✅ 12. api/sync-claims.js OAuth2 JWT signing, spoof immunity, fail-closed 500 & 403 verified');
+
 console.log('=== ALL MULTI-TENANT, SECURITY, RTDB & MAPS VERIFICATION CHECKS PASSED ===');

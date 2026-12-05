@@ -167,10 +167,11 @@ export function TenantProvider({ children }) {
       ...DEFAULT_SAAS_BRANDING,
       ...(docData.branding || {}),
       ...(preferProfileOverlay ? (profileOverlay.branding || {}) : {}),
+      // Colors are managed strictly via Owner portal (never overwritten by campusProfile)
       colors: {
         ...DEFAULT_SAAS_BRANDING.colors,
-        ...(docData.branding?.colors || {}),
-        ...(preferProfileOverlay ? (profileOverlay.branding?.colors || {}) : {})
+        ...(profileOverlay?.branding?.colors || {}),
+        ...(docData.branding?.colors || {})
       }
     };
 

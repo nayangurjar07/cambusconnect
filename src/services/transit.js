@@ -1333,39 +1333,45 @@ export async function logBoarding(data = {}) {
   return docRef.id;
 }
 
+const tripsCountCache = new Map();
+const TRIPS_COUNT_CACHE_TTL_MS = 3 * 60 * 1000;
+
 export async function getStudentTripsCount(studentId) {
   if (!studentId) return 0;
-  const col = tenantCollection('trips');
   const startOfMonth = new Date();
   startOfMonth.setDate(1);
   startOfMonth.setHours(0, 0, 0, 0);
 
-  try {
-    const q = query(
-      col, 
-      where('studentId', '==', studentId),
-      where('timestamp', '>=', startOfMonth)
-    );
-    const snap = await getCountFromServer(q);
-    return snap.data().count;
-  } catch (indexOrNetworkErr) {
-    try {
-      const fallbackQuery = query(col, where('studentId', '==', studentId));
-      const snap = await getDocs(fallbackQuery);
-      if (snap.empty) return 0;
+  const monthKey = `${startOfMonth.getFullYear()}-${String(startOfMonth.getMonth() + 1).padStart(2, '0')}`;
+  const cacheKey = `${getActiveTenantKey()}:${String(studentId).toLowerCase().trim()}:${monthKey}`;
+  const cached = tripsCountCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < TRIPS_COUNT_CACHE_TTL_MS) {
+    return cached.count;
+  }
 
-      let count = 0;
-      snap.forEach(doc => {
-        const data = doc.data();
-        const ts = data.timestamp?.toDate ? data.timestamp.toDate() : (data.timestamp ? new Date(data.timestamp) : null);
+  try {
+    // Single-field equality query requires zero composite indexes (prevents 400 failed-precondition across tenants)
+    const col = tenantCollection('trips');
+    const q = query(col, where('studentId', '==', studentId));
+    const snap = await getDocs(q);
+    let count = 0;
+    if (!snap.empty) {
+      snap.forEach((docItem) => {
+        const data = docItem.data();
+        const ts = data.timestamp?.toDate
+          ? data.timestamp.toDate()
+          : data.timestamp
+          ? new Date(data.timestamp)
+          : null;
         if (!ts || ts >= startOfMonth) {
-          count++;
+          count += 1;
         }
       });
-      return count;
-    } catch (err) {
-      console.warn("[TransitService] Error fetching student trips:", err);
-      return 0;
     }
+    tripsCountCache.set(cacheKey, { count, fetchedAt: Date.now() });
+    return count;
+  } catch (err) {
+    console.warn('[TransitService] Error fetching student trips:', err);
+    return 0;
   }
 }

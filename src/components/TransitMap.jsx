@@ -178,6 +178,78 @@ function buildGoogleCampusIcon() {
   };
 }
 
+function buildLeafletSosIcon() {
+  const html = `
+    <div style="display:flex;flex-direction:column;align-items:center;pointer-events:auto;">
+      <div style="
+        display:inline-flex;align-items:center;gap:4px;
+        background:#e11d48;color:#ffffff;
+        border:2px solid #ffffff;border-radius:9999px;
+        padding:4px 9px;
+        box-shadow:0 0 0 6px rgba(225,29,72,0.28), 0 6px 14px rgba(15,23,42,0.28);
+        font-family:'JetBrains Mono', monospace;font-weight:800;font-size:11px;line-height:1.1;
+      ">
+        <span style="width:7px;height:7px;border-radius:9999px;background:#ffffff;"></span>
+        <span>SOS</span>
+      </div>
+      <div style="width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-top:7px solid #e11d48;margin-top:-1px;"></div>
+    </div>
+  `;
+  return L.divIcon({
+    className: 'cambus-sos-marker-icon',
+    html,
+    iconSize: [64, 34],
+    iconAnchor: [32, 34],
+    popupAnchor: [0, -34]
+  });
+}
+
+function buildGoogleSosIcon() {
+  const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="66" height="36" viewBox="0 0 66 36">
+      <rect x="3" y="2" width="60" height="24" rx="12" fill="#e11d48" stroke="#ffffff" stroke-width="2" />
+      <circle cx="15" cy="14" r="3.5" fill="#ffffff" />
+      <text x="38" y="18" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="800" fill="#ffffff">SOS</text>
+      <polygon points="27,25 39,25 33,35" fill="#e11d48" />
+    </svg>
+  `.trim();
+  return {
+    url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`,
+    scaledSize: new window.google.maps.Size(66, 36),
+    anchor: new window.google.maps.Point(33, 35)
+  };
+}
+
+function createSosPopupHTML(sosMarker) {
+  if (!sosMarker) return '';
+  const lat = Number(sosMarker.lat);
+  const lng = Number(sosMarker.lng);
+  const safeName = escapeHtml(sosMarker.userName || 'Emergency SOS');
+  const safeRole = escapeHtml(sosMarker.role || 'student');
+  const safeBus = escapeHtml(sosMarker.busNumber || 'Unassigned');
+  const safePhone = escapeHtml(sosMarker.phone || 'Not listed');
+  const sourceLabel = sosMarker.locationSource === 'device_gps'
+    ? 'Live Phone GPS'
+    : sosMarker.locationSource === 'bus_rtdb_fallback'
+    ? 'Bus RTDB Fallback'
+    : 'GPS';
+  return `
+    <div style="font-family:'Inter',sans-serif;font-size:12px;min-width:190px;max-width:230px;color:#0f172a;">
+      <div style="border-bottom:1px solid #fecdd3;padding-bottom:5px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-weight:800;color:#be123c;">EMERGENCY SOS</span>
+        <span style="font-size:10px;font-weight:700;background:#fff1f2;color:#be123c;padding:2px 6px;border-radius:6px;text-transform:uppercase;">${safeRole}</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:#334155;">
+        <div><strong style="color:#0f172a;">Sender:</strong> ${safeName}</div>
+        <div><strong style="color:#0f172a;">Bus:</strong> <span style="font-family:'JetBrains Mono',monospace;font-weight:700;">#${safeBus}</span></div>
+        <div><strong style="color:#0f172a;">Phone:</strong> <span style="font-family:'JetBrains Mono',monospace;">${safePhone}</span></div>
+        <div><strong style="color:#0f172a;">Source:</strong> ${escapeHtml(sourceLabel)}</div>
+        <div><strong style="color:#0f172a;">Coords:</strong> <span style="font-family:'JetBrains Mono',monospace;font-size:10.5px;">${lat.toFixed(5)}, ${lng.toFixed(5)}</span></div>
+      </div>
+    </div>
+  `;
+}
+
 function createPopupHTML(bus, health, lat, lng) {
   if (!bus) return '';
   const liveBadge = health?.isLive
@@ -230,6 +302,7 @@ export function TransitMap({
   selectedBus = null,
   onSelectBus = null,
   singleBusMode = false,
+  sosMarker = null,
   className = ''
 }) {
   const { tenant } = useTenant();
@@ -262,7 +335,28 @@ export function TransitMap({
     return null;
   }, [tenant]);
 
+  const validSosCoords = useMemo(() => {
+    const lat = Number(sosMarker?.lat);
+    const lng = Number(sosMarker?.lng);
+    if (
+      sosMarker &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      !(lat === 0 && lng === 0) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lng >= -180 &&
+      lng <= 180
+    ) {
+      return { lat, lng };
+    }
+    return null;
+  }, [sosMarker]);
+
   const defaultCenter = useMemo(() => {
+    if (validSosCoords) {
+      return { lat: validSosCoords.lat, lng: validSosCoords.lng, isConfigured: true };
+    }
     if (configuredCenter) return configuredCenter;
     const firstLive = buses.find((b) => hasValidCoords(b));
     if (firstLive) {
@@ -292,6 +386,7 @@ export function TransitMap({
   const tileLayerRef = useRef(null);
   const markersRef = useRef({});
   const campusMarkerRef = useRef(null);
+  const sosLeafletMarkerRef = useRef(null);
   const initialFocusAppliedRef = useRef(null);
 
   // Google Maps refs (strictly lazy-initialized ONLY when mapProvider === 'google')
@@ -300,6 +395,7 @@ export function TransitMap({
   const gMapRef = useRef(null);
   const gMarkersRef = useRef({});
   const gCampusMarkerRef = useRef(null);
+  const gSosMarkerRef = useRef(null);
   const gInfoWindowRef = useRef(null);
   const gInitialFocusAppliedRef = useRef(null);
   const gOpenInfoBusIdRef = useRef(null);
@@ -374,6 +470,10 @@ export function TransitMap({
       if (campusMarkerRef.current) {
         try { campusMarkerRef.current.remove(); } catch { /* ignore */ }
         campusMarkerRef.current = null;
+      }
+      if (sosLeafletMarkerRef.current) {
+        try { sosLeafletMarkerRef.current.remove(); } catch { /* ignore */ }
+        sosLeafletMarkerRef.current = null;
       }
       if (tileLayerRef.current) {
         try { tileLayerRef.current.remove(); } catch { /* ignore */ }
@@ -487,6 +587,36 @@ export function TransitMap({
     }
   }, [effectiveProvider, activeSelectedBus, singleBusMode, defaultCenter, defaultZoom]);
 
+  // Render & focus SOS emergency pin on Leaflet
+  useEffect(() => {
+    if (effectiveProvider !== 'leaflet') return;
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (!validSosCoords) {
+      if (sosLeafletMarkerRef.current) {
+        try { sosLeafletMarkerRef.current.remove(); } catch { /* ignore */ }
+        sosLeafletMarkerRef.current = null;
+      }
+      return;
+    }
+
+    const popupHtml = createSosPopupHTML(sosMarker);
+    if (sosLeafletMarkerRef.current) {
+      sosLeafletMarkerRef.current.setLatLng([validSosCoords.lat, validSosCoords.lng]);
+      sosLeafletMarkerRef.current.setPopupContent(popupHtml);
+    } else {
+      sosLeafletMarkerRef.current = L.marker([validSosCoords.lat, validSosCoords.lng], {
+        icon: buildLeafletSosIcon(),
+        zIndexOffset: 2000
+      })
+        .bindPopup(popupHtml, { maxWidth: 250, closeButton: true })
+        .addTo(map);
+    }
+    map.setView([validSosCoords.lat, validSosCoords.lng], 16, { animate: true });
+    sosLeafletMarkerRef.current.openPopup();
+  }, [effectiveProvider, validSosCoords, sosMarker]);
+
   // ========================================================================
   // PROVIDER B: GOOGLE MAPS (DEFAULT WITH AUTOMATIC LEAFLET FALLBACK)
   // ========================================================================
@@ -583,6 +713,10 @@ export function TransitMap({
       if (gCampusMarkerRef.current) {
         try { gCampusMarkerRef.current.setMap(null); } catch { /* ignore */ }
         gCampusMarkerRef.current = null;
+      }
+      if (gSosMarkerRef.current) {
+        try { gSosMarkerRef.current.setMap(null); } catch { /* ignore */ }
+        gSosMarkerRef.current = null;
       }
       if (gInfoWindowRef.current) {
         try { gInfoWindowRef.current.close(); } catch { /* ignore */ }
@@ -694,6 +828,45 @@ export function TransitMap({
     }
   }, [effectiveProvider, googleReady, activeSelectedBus, singleBusMode, defaultCenter, defaultZoom]);
 
+  // Render & focus SOS emergency pin on Google Maps
+  useEffect(() => {
+    if (effectiveProvider !== 'google' || !gMapRef.current || !window.google?.maps) return;
+    const gMap = gMapRef.current;
+
+    if (!validSosCoords) {
+      if (gSosMarkerRef.current) {
+        try { gSosMarkerRef.current.setMap(null); } catch { /* ignore */ }
+        gSosMarkerRef.current = null;
+      }
+      return;
+    }
+
+    const pos = { lat: validSosCoords.lat, lng: validSosCoords.lng };
+    if (gSosMarkerRef.current) {
+      gSosMarkerRef.current.setPosition(pos);
+    } else {
+      gSosMarkerRef.current = new window.google.maps.Marker({
+        position: pos,
+        map: gMap,
+        title: `SOS: ${sosMarker?.userName || 'Emergency'}`,
+        icon: buildGoogleSosIcon(),
+        zIndex: 10000
+      });
+      gSosMarkerRef.current.addListener('click', () => {
+        if (gInfoWindowRef.current) {
+          gInfoWindowRef.current.setContent(createSosPopupHTML(sosMarker));
+          gInfoWindowRef.current.open(gMap, gSosMarkerRef.current);
+        }
+      });
+    }
+    if (gInfoWindowRef.current) {
+      gInfoWindowRef.current.setContent(createSosPopupHTML(sosMarker));
+      gInfoWindowRef.current.open(gMap, gSosMarkerRef.current);
+    }
+    gMap.panTo(pos);
+    gMap.setZoom(16);
+  }, [effectiveProvider, googleReady, validSosCoords, sosMarker]);
+
   // Shared UI Actions
   const handleZoomIn = () => {
     if (effectiveProvider === 'google' && gMapRef.current) {
@@ -796,6 +969,13 @@ export function TransitMap({
           </div>
         )}
 
+        {validSosCoords && (
+          <div className="bg-rose-600 text-white rounded-lg px-2.5 py-1 text-[11px] font-bold flex items-center gap-1.5 shadow-sm pointer-events-auto">
+            <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+            <span>SOS Pin Active</span>
+          </div>
+        )}
+
         {offlineCount > 0 && (
           <div className="bg-rose-50/95 border border-rose-200 text-rose-700 rounded-lg px-2.5 py-1 text-[11px] font-medium flex items-center gap-1 backdrop-blur-xs pointer-events-auto">
             <AlertTriangle className="w-3 h-3 text-rose-500" />
@@ -854,7 +1034,7 @@ export function TransitMap({
       </div>
 
       {/* Offline / Awaiting GPS Signal State Overlay */}
-      {focusedBus && focusedMissingCoords && (
+      {focusedBus && focusedMissingCoords && !validSosCoords && (
         <div className="absolute left-1/2 -translate-x-1/2 bottom-10 z-[910] max-w-md w-[90%] bg-white/95 backdrop-blur-md text-slate-800 p-3 rounded-xl border border-rose-200 flex items-center justify-between gap-3 shadow-lg">
           <div className="min-w-0">
             <span className="text-[10px] uppercase font-bold tracking-wider text-rose-600 block">

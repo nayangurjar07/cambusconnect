@@ -1,74 +1,36 @@
 # Cambus Connect — Service Layer Reference (`05-service-layer-reference.md`)
 
-## 1. Transit Service (`src/services/transit.js`)
+## 1. Transit & Direct RTDB Telemetry (`src/services/transit.js`)
 
-### `updateBusLiveLocation(options)`
-- **Purpose:** Pushes live device GPS coordinates from the Driver or Conductor portal to `/api/bus-location` (in-memory cache) and conditionally syncs to Firestore `buses/{busId}` based on watcher demand and displacement (> 120m).
-- **Stream Guard:** Enforces priority (`Primary Driver [1] > Secondary Driver [2] > Primary Conductor [3] > Secondary Conductor [4]`). Returns `{ isStandby: true, activeBroadcaster }` if a higher-priority crew member is actively broadcasting.
-- **Returns:** `{ success, isStandby, cachedOnly, activeWatchers, mode, recommendedIntervalMs }`.
-
-### `pollCachedBusLocation(busId, watch = true)`
-- **Purpose:** Called by Student (`Track.jsx`) and Admin (`Tracking.jsx`) maps every 15 seconds. Registers the viewer as an `activeWatcher` in `/api/bus-location` and returns the latest coordinates from server RAM without triggering Firestore document reads.
-
-### `releaseBusLiveStream(busId, userEmail)`
-- **Purpose:** Immediately clears `isTracking` and `activeBroadcaster` in both the backend RAM cache and Firestore when a driver or conductor ends their trip.
-
-### `getBusTrackingHealth(bus, staleThresholdSeconds = 110)`
-- **Purpose:** Evaluates whether a bus is `LIVE`, `STALE`, `OFFLINE`, or `NO_LOCATION`. Supports both High-Frequency Mode and Eco Mode heartbeats.
-
-### `getBusesTrackingSummary(buses, staleThresholdSeconds = 110)`
-- **Purpose:** Partitions the fleet into `liveBuses`, `unavailableBuses`, and `staleBuses` so the Admin Tracking Console can display real-time alerts whenever any bus's live location is unavailable.
-
-### `subscribeToBuses(onUpdate, onError)`
-- **Purpose:** Real-time listener on entire `/buses` collection.
-
-### `createBus(data)` & `updateBus(busId, data)`
-- **Purpose:** Creates or updates fleet vehicle records after verifying bus number, registration number, and crew constraints via `validateBusConstraints()`.
-
-### `incrementBusHeadcount(busId, delta, maxCapacity)`
-- **Purpose:** Executes an atomic Firestore transaction to safely increment passenger headcount within 0 to `maxCapacity`.
-
-### `logBoarding({ studentId, studentName, busId, busNumber, routeName })`
-- **Purpose:** Creates a timestamped passenger boarding document in `/trips` and logs daily boarding aggregation in `/daily_boardings`.
+### Direct RTDB Live Subscriptions (`0` Student HTTP Polls)
+- **`subscribeToLiveBusRTDB(busId, onUpdate)`:** Used by Student Live Track (`src/pages/student/Track.jsx`) to subscribe directly to Firebase RTDB `live_locations/{busId}` (or `tenants/{slug}/live_locations/{busId}`) with automatic `document.visibilityState` pause/detach on hidden tabs — eliminating `15s` HTTP `/api/bus-location` polling completely.
+- **`subscribeToAllLiveBusesRTDB(onUpdate)`:** Used by Admin Fleet Console (`Tracking.jsx`) and Admin Overview (`Dashboard.jsx`) for instant fleet-wide RTDB synchronization.
+- **`updateBusLiveLocation(options)` & `releaseBusLiveStream(busId, userEmail)`:** Driver/Conductor shift GPS stream broadcast enforcing crew hierarchy (`Primary Driver [1] > Secondary Driver [2] > Primary Conductor [3] > Secondary Conductor [4]`) and clean stop state writes (`active: false`, `stoppedAt`).
+- **`getFleetMotionState(bus)` & `getNearestRouteStop(bus, routes)`:** Computes `MOVING` (`speed > 2 km/h` and active fix), `STOPPED`, or `OFFLINE`, and derives the nearest route stop using Haversine coordinates (`src/services/transit.js`).
+- **`getStudentTripsCount(studentId)`:** Uses a single-field Firestore query (`where('studentId', '==', studentId)`) with a 3-minute per-tenant/month memory cache (`tripsCountCache`), avoiding composite-index `400` errors across multi-tenant Firebase projects.
+- **`incrementBusHeadcount()` & `logBoarding()`:** Atomic Firestore transaction on `buses/{busId}` paired with `trips` and `daily_boardings` logs.
 
 ---
 
-## 2. Workforce Service (`src/services/workforce.js`)
-
-### `validateStaffRoleConflict(staffList, busNumber, role, roleTier, currentEmail)`
-- **Purpose:** Validates that a bus does not have two `primary` or two `secondary` staff members of the same role (`driver` or `conductor`).
-
-### `syncStaffToBus(busNumber, staffData)`
-- **Purpose:** Automatically syncs `primaryDriver`, `secondaryDriver`, `primaryConductor`, and `secondaryConductor` objects onto the matching `buses` document whenever staff assignments are created or updated in Admin.
-
-### `getStaffRoleLabel(role, roleTier)`
-- **Purpose:** Formats human-readable operational role titles (e.g., "Primary Driver", "Secondary Driver (Substitute)", "Primary Conductor").
-
-### `subscribeToStaff(onUpdate, onError)`
-- **Purpose:** Real-time listener on `/users` collection filtered by operations roles (`driver`, `conductor`, `staff`, `admin`).
-
-### `createStaffMember(data)` & `updateStaffMember(email, data)`
-- **Purpose:** Creates Firebase Auth accounts and manages Firestore `/users/{email}` operational records.
+## 2. Versioned Config Cache (`src/utils/configVersionCache.js` & `src/contexts/TenantContext.jsx`)
+- **`subscribeToConfigVersion()` & `syncVersionedLocalCache()`:** Subscribes to the 10-byte RTDB integer at `meta/configVersion` (or `tenants/{slug}/meta/configVersion`), serving tenant branding and fleet settings from `localStorage` (`cambus_tenant_cfg_v3_*`) with **0 Firestore reads** unless an Admin/Owner bumps the version via `bumpTenantConfigVersion()`.
+- **`DEFAULT_MAP_PROVIDER` & `resolveMapProvider(raw)`:** Shared resolver selecting Leaflet OpenStreetMap (`$0`) or lazy Google Maps cleanly across `TransitMap.jsx`, `TenantContext.jsx`, `tenants.js`, and `AdminSettings`.
 
 ---
 
-## 3. Student Service (`src/services/students.js`)
-- `getPaginatedStudents(pageSize, lastVisible, routeFilter, statusFilter, searchQuery)`: Cursor-based pagination with composite filters.
-- `getStudentProfile(identifier)`: Multi-strategy lookup (`docId`, `collegeId`, `enrollment`, `email`) with in-memory caching.
-- `createStudent(data)` & `updateStudent(email, data)`: Full student profile lifecycle and credential synchronization.
-- `batchImportStudents(validRows, onProgress)`: Batch import in chunks of 400 records.
+## 3. Lazy Map Loader (`src/services/googleMaps.js`)
+- Loaded strictly via dynamic `import('../services/googleMaps')` inside `TransitMap.jsx` only when a tenant uses Google Maps (`googleMaps-*.js` split chunk, `2.41 kB`), keeping main entry and tracking bundles clean of static Maps script tags.
+- `fetchBackendMapsKey()` checks session cache (`30 min` TTL) and JWT-authenticated `GET /api/maps-config`, falling back automatically to OpenStreetMap Leaflet (`effectiveProvider === 'leaflet'`) on any load/authorization error.
 
 ---
 
-## 4. Communications Service (`src/services/communications.js`)
-- `subscribeToNotifications(onUpdate, onError, maxItems)`: Broadcast transit announcements.
-- `createNotification({ title, message, type, targetRouteId })`: Dispatch emergency, delay, or route alerts.
-- `subscribeToSupportQueries(onUpdate, onError)`: Helpdesk ticket stream.
-- `subscribeToLostItems(onUpdate, onError)`: Real-time lost & found registry.
-
----
-
-## 5. Authentication Service (`src/services/auth.js`)
-- `loginUser(rawEmailOrId, password, expectedRole)`: Authenticates against Firebase Auth, verifies Firestore role match, checks student pass validity, and provisions session state.
-- `logoutUser()`: Clears Firebase Auth tokens and localStorage session cache.
-- `getCurrentSession()`: Fast synchronous session inspection from cached storage.
+## 4. Emergency SOS, Workforce, Student, Communications & Tenant Services
+- **Zero-Polling SOS Service (`src/services/sos.js`):**
+  - `triggerSosAlert({ user, profile, activeBus })`: Forces `getIdToken(true)` if `tenantId` claim is missing, resolves 3-tier coordinates (`device_gps` → live bus RTDB fallback → alert without fix), creates `sos_alerts/{alertId}` in Firestore, and executes an atomic multi-path `rtdbUpdate()` updating both `tenants/$tenantId/sos_cooldowns/$uid` (`rtdbServerTimestamp()`, 60s server limit) and `tenants/$tenantId/active_sos/$alertId`.
+  - `subscribeToActiveSosRTDB(rtdbTenantId, onUpdate)`: Background-active listener (stays attached when Admin tabs are hidden so Web Audio alerts fire immediately), paired with `acknowledgeSosAlert()` and `resolveSosAlert()`.
+  - `subscribeToOwnSosAlert(alertId, firestoreTenantId, onUpdate)`: Reflects live Admin Acknowledged/Resolved state back to the sender without exposing other users' alerts.
+- **Workforce (`src/services/workforce.js`):** Primary/Secondary Driver & Conductor assignment with conflict checks (`validateStaffRoleConflict()`, `syncStaffToBus()`).
+- **Students (`src/services/students.js`):** Multi-strategy student resolution, cryptographic password generator (`crypto.getRandomValues()`), custom CSV schema validation, and 400-doc batched imports.
+- **Communications (`src/services/communications.js`):** Real-time route-targeted notifications, support tickets, and Lost & Found CRUD.
+- **Tenants (`src/services/tenants.js`):** Owner tenant creation/suspension, custom domain registration, `saveTenantSettings()` (which bumps RTDB `configVersion`), and isolated multi-project Firebase switching (`switchTenant()`).
+- **Theme (`src/utils/theme.js`):** Fixed Enterprise Transit Blue Tailwind palette everywhere; `applyBrandThemeColor()` sets only `--brand-primary` / `--brand-on-primary` subtle header accent tokens in Admin/Driver chrome.

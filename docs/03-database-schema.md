@@ -1,18 +1,26 @@
 # Cambus Connect — Database Schema (`03-database-schema.md`)
 
-## 1. Cloud Firestore Collections
+## 1. Multi-Tenant Partitioning Model
+- **Primary / Dedicated Campus Firebase:** Root operational collections (`users`, `students`, `buses`, `routes`, `trips`, `daily_boardings`, `submitted-boardings`, `notifications`, `sos_alerts`, `lost-items`, `support-queries`, `driverSessions`, `settings`).
+- **Owner Control Plane (`cambus-owner-114af`):** Dedicated isolated `tenants/{slug}`, `tenants/{slug}/admins/{email}`, and `users/{email}` protected by [`owner-firestore.rules`](file:///c:/Users/07nay/Desktop/crazy/cambus%20saas%20web%20dev%20webiste/owner-firestore.rules).
+- **Shared Multi-Tenant Partitions:** Tenant-scoped subcollections under `tenants/{tenantId}/*` resolved transparently via `tenantCollection()` and `tenantDoc()` in `src/config/firebase.js`.
 
-### `users/{email}`
-Stores Students, Drivers, Conductors, Staff, and Admins.
+---
+
+## 2. Cloud Firestore Collections
+
+### `users/{email}` (Operations Directory & Role Source of Truth)
+Stores Admins, Drivers, Conductors, Staff, and user directory records. Writes trigger `syncUserClaimsOnUserWrite` in `functions/index.js` to set Firebase Auth Custom Claims (`{ role, tenantId, assignedBusId, revoked }`).
 ```json
 {
   "name": "Rajesh Sharma",
-  "email": "driver1@cambus.in",
+  "email": "driver1@campus.edu",
   "role": "driver",
   "roleTier": "primary",
   "staffRoleLabel": "Primary Driver",
   "assignedBus": "12",
   "assignedBusId": "bus_doc_id",
+  "tenantId": "campus-alpha",
   "phone": "+91 9876543210",
   "licenseNumber": "MP-09-2026-001",
   "status": "Active",
@@ -24,118 +32,112 @@ Stores Students, Drivers, Conductors, Staff, and Admins.
 
 ---
 
-### `buses/{busId}`
-Stores fleet vehicles, crew slots, and throttled live location snapshots.
+### `students/{email}` (or `tenants/{tenantId}/students/{email}`)
+Stores student transit pass credentials, device session lock, and boarding metadata. Writes trigger Cloud Function Custom Claims sync (`syncUserClaimsOnStudentWrite` / `syncUserClaimsOnTenantStudentWrite`).
 ```json
 {
-  "number": "12",
-  "registrationNumber": "MP-09-FA-1012",
-  "route": "Vijay Nagar - Campus",
-  "routeId": "route_1",
-  "capacity": 45,
-  "headcount": 28,
-  "status": "On Time",
-  "primaryDriver": { "name": "Rajesh Sharma", "email": "driver1@cambus.in", "phone": "+91 9876543210" },
-  "secondaryDriver": { "name": "Amit Verma", "email": "subdriver1@cambus.in", "phone": "+91 9876543211" },
-  "primaryConductor": { "name": "Suresh Patel", "email": "cond1@cambus.in", "phone": "+91 9876543212" },
-  "secondaryConductor": null,
-  "isTracking": true,
-  "trackingMode": "HIGH_FREQ_WATCHED",
-  "activeWatchers": 4,
-  "location": { "lat": 22.719568, "lng": 75.857727 },
-  "speed": 34,
-  "heading": 90,
-  "accuracy": 8,
-  "lastUpdate": "08:42 AM",
-  "lastUpdated": 1763214720000,
-  "activeBroadcaster": {
-    "email": "driver1@cambus.in",
-    "name": "Rajesh Sharma",
-    "role": "driver",
-    "roleTier": "primary",
-    "priority": 1,
-    "lastHeartbeat": 1763214720000,
-    "streamSource": "gps"
-  }
-}
-```
-
----
-
-### `students/{email}`
-Stores student transit pass credentials and registration metadata.
-```json
-{
-  "name": "Nayan Gurjar",
-  "email": "nayan@indoreinstitute.com",
+  "name": "Aarav Sharma",
+  "email": "aarav@campus.edu",
   "collegeId": "0827CS211001",
   "rollNumber": "0827CS211001",
   "phone": "+91 9876543210",
-  "branch": "Computer Science",
-  "semester": "6",
   "busNumber": "12",
-  "assignedBus": "12",
+  "assignedBusId": "bus_doc_id",
   "assignedRoute": "Route 1 - Super Corridor",
+  "tenantId": "campus-alpha",
   "passStatus": "Active",
   "status": "Active",
-  "validUntil": "2027-06-30T00:00:00.000Z",
+  "passValidity": "2027-06-30",
   "qrSecret": "sec_b3f9104a...",
+  "activeDeviceSessionId": "dev_92af...",
+  "deviceSwitchLockedUntil": "ISO-8601",
   "passId": "PASS-2026-0827"
 }
 ```
 
 ---
 
-### `routes/{routeId}`
-Stores transit routes, scheduled waypoints, and stop geometries.
+### `buses/{busId}`
+Stores fleet vehicles, crew assignments, capacity/headcount, and metadata.
 ```json
 {
-  "code": "R-01",
-  "name": "Route 1 - Super Corridor",
-  "stops": [
-    { "name": "Bada Ganpati", "lat": 22.7214, "lng": 75.8456, "time": "07:30 AM" },
-    { "name": "Airport Circle", "lat": 22.7301, "lng": 75.8123, "time": "07:45 AM" },
-    { "name": "Campus Terminal", "lat": 22.7482, "lng": 75.7891, "time": "08:15 AM" }
-  ],
-  "activeBusesCount": 2,
-  "createdAt": "Timestamp"
+  "number": "12",
+  "registrationNumber": "MP-09-FA-1012",
+  "route": "Vijay Nagar - Campus",
+  "routeId": "route_1",
+  "tenantId": "campus-alpha",
+  "capacity": 45,
+  "headcount": 28,
+  "status": "On Time",
+  "primaryDriver": { "name": "Rajesh Sharma", "email": "driver1@campus.edu", "phone": "+91 9876543210" },
+  "secondaryDriver": { "name": "Amit Verma", "email": "subdriver1@campus.edu", "phone": "+91 9876543211" },
+  "primaryConductor": { "name": "Suresh Patel", "email": "cond1@campus.edu", "phone": "+91 9876543212" },
+  "secondaryConductor": null,
+  "driverEmails": ["driver1@campus.edu", "subdriver1@campus.edu"],
+  "conductorEmails": ["cond1@campus.edu"],
+  "updatedAt": "Timestamp"
 }
 ```
 
 ---
 
-### `trips/{tripId}` & `daily_boardings/{id}`
-Logs atomic passenger boarding events generated from QR pass scans or driver check-ins.
+### `settings/campusProfile` & `tenants/{tenantId}`
+Stores tenant branding, active `customDomains`, fleet telemetry intervals, pass lockout duration, and dynamic map configuration (`mapProvider`, `tileUrl`, `defaultZoom`, `mapCenter`).
 ```json
 {
-  "studentId": "nayan@indoreinstitute.com",
-  "studentName": "Nayan Gurjar",
-  "busId": "bus_doc_id",
-  "busNumber": "12",
-  "routeName": "Route 1 - Super Corridor",
-  "timestamp": "Timestamp",
-  "date": "2026-11-15",
-  "type": "checkin",
-  "verifiedBy": "driver1@cambus.in"
+  "id": "campus-alpha",
+  "slug": "campus-alpha",
+  "status": "active",
+  "customDomains": ["transit.campus-alpha.edu"],
+  "mapProvider": "leaflet",
+  "tileUrl": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+  "defaultZoom": 13,
+  "mapCenter": { "lat": 22.7196, "lng": 75.8577 },
+  "branding": {
+    "name": "Campus Alpha Institute",
+    "shortName": "ALPHA",
+    "colors": { "primary": "#2563eb" }
+  },
+  "settings": {
+    "telemetryIntervalSec": 5,
+    "passLockoutMinutes": 240,
+    "autoVerifyBoardings": true,
+    "mapProvider": "leaflet",
+    "tileUrl": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    "defaultZoom": 13
+  }
 }
 ```
+*Note: Optional `branding.colors.primary` is configurable exclusively by the Platform Owner on `/owner/tenants` and used only as a subtle header badge accent in Admin/Driver portals; `/login` and `/student/*` remain locked to fixed Enterprise Transit Blue (`#1E40AF` / `#2563EB`). Encrypted hardware GPS credentials live separately in Admin-only `settings/tracking`.*
 
 ---
 
-## 2. Firebase Realtime Database (`live_locations/{busId}`)
-Used as the persistent cross-instance fallback cache behind `/api/bus-location.js`'s in-memory store (`busTelemetryMemoryCache`).
+### `routes/{routeId}`, `trips/{tripId}`, `daily_boardings/{id}`, `submitted-boardings/{id}` & `sos_alerts/{alertId}`
+- `routes`: Route codes (`R-01`) and ordered stop coordinates (`{ name, lat, lng, time }`) used for nearest-stop Haversine matching (`getNearestRouteStop()`).
+- `trips`: Single-field indexed (`studentId == email`) boarding logs queried cleanly without composite indexes via `getStudentTripsCount()`.
+- `daily_boardings` & `submitted-boardings`: Shift-audit records exported to CSV from Admin Shift Logs.
+- `sos_alerts`: Permanent audit log (`userUid`, `userName`, `role`, `phone`, `busId`, `busNumber`, `lat`, `lng`, `locationSource`, `status: 'active' | 'acknowledged' | 'resolved'`, `timestamp`). Single-doc `get` permitted for own `userUid`; `list` & resolution strictly Admin.
+
+---
+
+## 3. Firebase Realtime Database (`RTDB`)
+
+### `live_locations/{busId}` & `tenants/{tenantId}/live_locations/{busId}`
+Primary real-time streaming path consumed directly by Student Track (`subscribeToLiveBusRTDB`) and Admin Fleet Console (`subscribeToAllLiveBusesRTDB`), enforcing strict schema & claim validation in `database.rules.json`:
 ```json
 {
   "busId": "bus_doc_id",
   "busNumber": "12",
+  "tenantId": "campus-alpha",
+  "active": true,
   "lat": 22.719568,
   "lng": 75.857727,
   "speed": 34,
   "heading": 90,
   "accuracy": 8,
   "timestamp": 1763214720000,
-  "broadcaster": {
-    "email": "driver1@cambus.in",
+  "activeBroadcaster": {
+    "email": "driver1@campus.edu",
     "name": "Rajesh Sharma",
     "role": "driver",
     "roleTier": "primary",
@@ -143,3 +145,10 @@ Used as the persistent cross-instance fallback cache behind `/api/bus-location.j
   }
 }
 ```
+Stopping telemetry writes `{ "active": false, "stoppedAt": <epochMs>, "speed": 0, ... }`.
+
+### `meta/configVersion` & `tenants/{tenantId}/meta/configVersion`
+Lightweight **10-byte** integer counter incremented by `bumpTenantConfigVersion()` whenever Admin or Owner settings change. Browsers subscribe to this single RTDB number so cached `localStorage` configs incur **0 Firestore reads** unless `configVersion` advances.
+
+### `tenants/{tenantId}/active_sos/{alertId}` & `tenants/{tenantId}/sos_cooldowns/{uid}`
+Zero-polling emergency alert stream pushed directly to open & background Admin tabs (`AdminSosBanner.jsx`). Atomic multi-path `rtdbUpdate()` writes `sos_cooldowns/$uid` (`now` server timestamp) alongside `active_sos/$alertId`, enforcing a strict 60-second anti-spam cooldown in `database.rules.json` while restricting `.read` / `.update` strictly to Admin/Owner claims.

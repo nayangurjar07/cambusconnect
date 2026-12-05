@@ -30,6 +30,7 @@ import { PageHeader } from '../../components/layout/PageHeader';
 import { Card, CardHeader, CardTitle, CardBody } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
+import { SosEmergencyButton } from '../../components/domain/SosEmergencyButton';
 
 export function DriverDashboard() {
   const { user, profile, currentUser } = useAuth();
@@ -520,6 +521,21 @@ export function DriverDashboard() {
           </CardBody>
         </Card>
       </div>
+
+      {/* Emergency SOS Trigger */}
+      <SosEmergencyButton
+        variant="banner"
+        activeBus={
+          currentBus
+            ? {
+                ...currentBus,
+                ...(coords.lat != null && coords.lng != null
+                  ? { location: { lat: coords.lat, lng: coords.lng } }
+                  : {})
+              }
+            : null
+        }
+      />
 
       {/* Bottom Nav Helper Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">

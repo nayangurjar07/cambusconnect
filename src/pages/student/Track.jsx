@@ -16,6 +16,7 @@ import TransitMap from '../../components/TransitMap';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { Card, CardHeader, CardTitle } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
+import { SosEmergencyButton } from '../../components/domain/SosEmergencyButton';
 
 export function StudentTrack() {
   const { user } = useAuth();
@@ -111,29 +112,33 @@ export function StudentTrack() {
           </Badge>
         }
         actions={
-          !assignedBusId && buses.length > 1 ? (
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider shrink-0">Bus:</label>
-              <select
-                value={selectedBusId}
-                onChange={(e) => {
-                  setRtdbTelemetry(null);
-                  setSelectedBusId(e.target.value);
-                }}
-                className="flex-1 sm:flex-none w-full sm:w-auto max-w-full min-w-0 px-3 py-2 text-base sm:text-xs font-bold bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800 truncate"
-              >
-                {buses.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    Bus #{b.number} — {b.route || 'Campus Route'}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : currentBus ? (
-            <Badge variant="neutral" className="font-mono text-xs">
-              Bus #{currentBus.number}
-            </Badge>
-          ) : null
+          <div className="flex flex-wrap items-center justify-end gap-2 w-full sm:w-auto">
+            {!assignedBusId && buses.length > 1 ? (
+              <div className="flex items-center gap-2 flex-1 sm:flex-initial min-w-0">
+                <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider shrink-0">Bus:</label>
+                <select
+                  value={selectedBusId}
+                  onChange={(e) => {
+                    setRtdbTelemetry(null);
+                    setSelectedBusId(e.target.value);
+                  }}
+                  className="flex-1 sm:flex-none w-full sm:w-auto max-w-full min-w-0 px-3 py-2 text-base sm:text-xs font-bold bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 text-slate-800 truncate"
+                >
+                  {buses.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      Bus #{b.number} — {b.route || 'Campus Route'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : currentBus ? (
+              <Badge variant="neutral" className="font-mono text-xs">
+                Bus #{currentBus.number}
+              </Badge>
+            ) : null}
+
+            <SosEmergencyButton variant="compact" activeBus={currentBus} />
+          </div>
         }
       />
 

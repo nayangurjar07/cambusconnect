@@ -94,32 +94,50 @@ export function AuthProvider({ children }) {
       const claimAssignedBusId = claims.assignedBusId ? String(claims.assignedBusId).trim() : null;
       const claimRevoked = claims.revoked === true;
 
-      const profileTenantId = sanitizeTenantSlug(profileData.tenantId) || 'default';
+      const rawProfileTenant = sanitizeTenantSlug(profileData.tenantId);
+      const profileTenantId =
+        (!rawProfileTenant || rawProfileTenant === 'default') && !isDedicatedCampusFirebaseActive()
+          ? PRIMARY_TENANT_SLUG
+          : (rawProfileTenant || 'default');
       const rawProfileBusId = profileData.assignedBusId ? String(profileData.assignedBusId).trim() : null;
       const hasBusNumberHint = Boolean(
         profileData.assignedBus || profileData.assignedBusNumber || profileData.busNumber
       );
 
       const roleDrifted = !claimRole || claimRole !== resolvedRole;
-      const tenantDrifted = claims.tenantId == null || claimTenantId !== profileTenantId;
+      const tenantDrifted = claims.tenantId == null || !claimTenantId || claimTenantId !== profileTenantId;
       const busDrifted =
         rawProfileBusId !== null
           ? claimAssignedBusId !== rawProfileBusId
-          : (!hasBusNumberHint && claimAssignedBusId !== null);
+          : (hasBusNumberHint ? claimAssignedBusId === null : claimAssignedBusId !== null);
       const revokedDrifted = claimRevoked !== false;
 
       if (roleDrifted || tenantDrifted || busDrifted || revokedDrifted) {
         const signature = `${fbUser.uid}|${resolvedRole}|${profileTenantId}|${rawProfileBusId || ''}|0`;
         const now = Date.now();
         const lastRefreshAt = claimSyncThrottleRef.current.get(signature) || 0;
-        if (now - lastRefreshAt >= 15000) {
+        if (now - lastRefreshAt >= 30000) {
           claimSyncThrottleRef.current.set(signature, now);
           if (claimSyncThrottleRef.current.size > 20) {
             for (const [k, ts] of claimSyncThrottleRef.current.entries()) {
               if (now - ts >= 60000) claimSyncThrottleRef.current.delete(k);
             }
           }
-          await fbUser.getIdToken(true).catch(() => {});
+          const currentToken = await fbUser.getIdToken().catch(() => null);
+          if (currentToken && typeof fetch === 'function') {
+            const syncRes = await fetch('/api/sync-claims', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${currentToken}`
+              },
+              body: JSON.stringify({})
+            }).catch(() => null);
+
+            if (syncRes && syncRes.ok) {
+              await fbUser.getIdToken(true).catch(() => {});
+            }
+          }
         }
       }
     } catch {

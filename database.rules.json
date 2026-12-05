@@ -31,6 +31,20 @@
             ".write": "auth != null && auth.token.revoked != true && (auth.token.role == 'owner' || auth.token.role == 'superadmin' || (auth.token.tenantId == $tenantId && (auth.token.role == 'admin' || auth.token.role == 'driver' || auth.token.role == 'conductor') && (!newData.child('activeBroadcaster').child('email').exists() || newData.child('activeBroadcaster').child('email').val() === auth.token.email)))",
             ".validate": "(newData.hasChildren(['busId', 'lat', 'lng', 'timestamp']) && newData.child('busId').isString() && newData.child('lat').isNumber() && newData.child('lng').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180 && newData.child('timestamp').isNumber()) || (newData.hasChildren(['active', 'stoppedAt']) && newData.child('active').val() === false && newData.child('stoppedAt').isNumber())"
           }
+        },
+        "sos_cooldowns": {
+          "$uid": {
+            ".read": "auth != null && auth.token.revoked != true && auth.token.tenantId == $tenantId && auth.uid == $uid",
+            ".write": "auth != null && auth.token.revoked != true && auth.token.tenantId == $tenantId && auth.uid == $uid && newData.exists() && (!data.exists() || !data.isNumber() || (now - data.val()) >= 60000)",
+            ".validate": "newData.isNumber() && newData.val() === now"
+          }
+        },
+        "active_sos": {
+          ".read": "auth != null && auth.token.revoked != true && (auth.token.role == 'owner' || auth.token.role == 'superadmin' || (auth.token.role == 'admin' && auth.token.tenantId == $tenantId))",
+          "$alertId": {
+            ".write": "auth != null && auth.token.revoked != true && ((auth.token.role == 'owner' || auth.token.role == 'superadmin' || (auth.token.role == 'admin' && auth.token.tenantId == $tenantId)) || (auth.token.tenantId == $tenantId && (auth.token.role == 'student' || auth.token.role == 'driver' || auth.token.role == 'conductor') && !data.exists() && newData.exists() && newData.child('userUid').val() === auth.uid && newData.child('role').val() === auth.token.role && newData.child('status').val() === 'active' && newData.parent().parent().child('sos_cooldowns').child(auth.uid).val() === now))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['id', 'userName', 'userUid', 'userEmail', 'role', 'busNumber', 'timestamp', 'status']) && newData.child('id').isString() && newData.child('userName').isString() && newData.child('userUid').isString() && newData.child('userEmail').isString() && newData.child('role').isString() && (!newData.child('busId').exists() || newData.child('busId').isString()) && newData.child('busNumber').isString() && newData.child('timestamp').isNumber() && newData.child('status').isString() && (newData.child('status').val() == 'active' || newData.child('status').val() == 'acknowledged' || newData.child('status').val() == 'resolved') && (!newData.child('lat').exists() || (newData.child('lat').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90)) && (!newData.child('lng').exists() || (newData.child('lng').isNumber() && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180)))"
+          }
         }
       }
     },

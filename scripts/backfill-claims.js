@@ -147,12 +147,22 @@ async function run() {
 
   const stats = { total: recordsByEmail.size, updated: 0, unchanged: 0, missingAuth: 0, errors: 0 };
 
+  const primaryDefaultTenant = cleanSlug(
+    process.env.DEFAULT_TENANT_ID || process.env.VITE_DEFAULT_TENANT_ID,
+    "default"
+  );
+
   for (const [email, rec] of recordsByEmail.entries()) {
     const rawRole = String(rec.role || "student").toLowerCase().trim();
     const role = ALLOWED_CLAIM_ROLES.has(rawRole) ? rawRole : "student";
     const status = String(rec.status || "Active").trim();
     const revoked = role === "revoked" || status === "Terminated" || status === "Suspended";
-    const tenantId = cleanSlug(rec.tenantId, cleanSlug(rec.fallbackTenant, "default"));
+    const explicitTenant = cleanSlug(rec.tenantId, "default");
+    const fallbackTenant = cleanSlug(rec.fallbackTenant, "default");
+    const tenantId =
+      explicitTenant !== "default"
+        ? explicitTenant
+        : (fallbackTenant !== "default" ? fallbackTenant : primaryDefaultTenant);
 
     const busNum = String(rec.assignedBus || rec.assignedBusNumber || rec.busNumber || "")
       .trim()

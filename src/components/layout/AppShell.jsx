@@ -1,5 +1,5 @@
 // src/components/layout/AppShell.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { Outlet, Navigate, useLocation } from 'react-router-dom';
 import { ShieldAlert, LogOut } from 'lucide-react';
 import { Sidebar } from './Sidebar';
@@ -10,6 +10,10 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
 import { getHomePathForRole } from '../../config/navigation';
 import { PRIMARY_TENANT_SLUG, isDedicatedCampusFirebaseActive } from '../../config/firebase';
+
+const AdminSosBanner = lazy(() =>
+  import('../domain/AdminSosBanner').then((mod) => ({ default: mod.AdminSosBanner }))
+);
 
 export function AppShell({ allowedRole }) {
   const {
@@ -129,6 +133,12 @@ export function AppShell({ allowedRole }) {
 
       <div className="flex-1 flex flex-col min-w-0 w-full lg:pl-[240px]">
         <Topbar onOpenSidebar={() => setSidebarOpen(true)} />
+
+        {!isOwnerPortal && (allowedRole === 'admin' || effectiveRole === 'admin') && (
+          <Suspense fallback={null}>
+            <AdminSosBanner />
+          </Suspense>
+        )}
 
         <main className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-5 pb-20 lg:pb-6">
           <Outlet key={`${tenantKey}-${campusFirebaseVersion}`} />

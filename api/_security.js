@@ -9,6 +9,7 @@ const PROD_ALLOWED_ORIGINS = new Set([
 ]);
 
 const DEV_LOCALHOST_REGEX = /^http:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\.)?(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/i;
+const DEV_LAN_ORIGIN_REGEX = /^http:\/\/(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(?::\d{1,5})?$/;
 const CAMBUS_SUBDOMAIN_REGEX = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\.cambusconnect\.in$/i;
 const DOC_ID_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
 const TRACKER_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
@@ -177,7 +178,7 @@ export function isAllowedOriginSync(origin) {
   if (PROD_ALLOWED_ORIGINS.has(normalized)) return true;
   if (CAMBUS_SUBDOMAIN_REGEX.test(normalized)) return true;
 
-  if (!isProductionRuntime() && DEV_LOCALHOST_REGEX.test(normalized)) {
+  if (!isProductionRuntime() && (DEV_LOCALHOST_REGEX.test(normalized) || DEV_LAN_ORIGIN_REGEX.test(normalized))) {
     return true;
   }
 
